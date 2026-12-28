@@ -174,6 +174,9 @@ The Admin is responsible for creating Manager and Inventory Staff accounts. Empl
 - **Supabase Row Level Security (RLS)** – Database-level access control.
 - **Supabase Edge Functions** – Server-side operations and secure backend workflows.
 
+I used supabase as the backend to store data.
+<img src="" alt="supabase image" width="100%">
+
 ### Additional Technologies
 
 - **JavaScript (ES6+)** – Application logic.
