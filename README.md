@@ -175,7 +175,7 @@ The Admin is responsible for creating Manager and Inventory Staff accounts. Empl
 - **Supabase Edge Functions** – Server-side operations and secure backend workflows.
 
 I used supabase as the backend to store data.
-<img src="" alt="supabase image" width="100%">
+<img src="https://github.com/Senura-Peiris/SmartInventoryStockManagement/blob/master/Screenshot%202026-12-28%20184118.png" alt="supabase image" width="100%">
 
 ### Additional Technologies
 
