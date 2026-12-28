@@ -23,6 +23,7 @@ The main objectives of this project are to:
 - Provide role-based access for different employee responsibilities.
 - Generate meaningful inventory reports and business insights.
 - Explore AI-assisted inventory analysis and decision support.
+<img src="" alt="Index page of Inventory System" width="100%">
 
 ## Key Features
 
