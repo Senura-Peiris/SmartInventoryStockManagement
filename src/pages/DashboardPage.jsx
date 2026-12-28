@@ -1,6 +1,7 @@
 
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { Link, useOutletContext } from "react-router-dom";
+import { supabase } from "../lib/supabase";
 
 import {
     Package,
@@ -26,12 +27,13 @@ import {
 
 import {
     ResponsiveContainer,
-    AreaChart,
-    Area,
+    BarChart,
+    Bar,
     CartesianGrid,
     XAxis,
     YAxis,
     Tooltip,
+    Legend,
 } from "recharts";
 
 import PageHeader from "../components/common/PageHeader";
