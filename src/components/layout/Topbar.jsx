@@ -1,5 +1,5 @@
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import {
@@ -13,26 +13,91 @@ import {
   LogOut,
   ChevronDown,
   LoaderCircle,
+  Users,
+  CheckCheck,
+  Check,
+  Clock,
+  Inbox,
+  ExternalLink,
 } from "lucide-react";
 
 import { useTheme } from "../../app/providers/ThemeProvider";
 import { supabase } from "../../lib/supabase";
+
+function formatRole(role) {
+  return String(role || "")
+    .replaceAll("_", " ")
+    .replace(/\b\w/g, (letter) => letter.toUpperCase());
+}
+
+function relativeTime(date) {
+  if (!date) return "";
+
+  const timestamp = new Date(date).getTime();
+
+  if (Number.isNaN(timestamp)) return "";
+
+  const difference = Math.max(0, Date.now() - timestamp);
+
+  const minutes = Math.floor(difference / 60000);
+  const hours = Math.floor(difference / 3600000);
+  const days = Math.floor(difference / 86400000);
+
+  if (minutes < 1) return "Just now";
+  if (minutes < 60) return `${minutes} min ago`;
+  if (hours < 24) return `${hours} hr ago`;
+  if (days < 7) return `${days} days ago`;
+
+  return new Intl.DateTimeFormat("en-LK", {
+    dateStyle: "medium",
+  }).format(new Date(date));
+}
 
 function Topbar({ onMenuClick }) {
   const { theme, toggleTheme } = useTheme();
   const navigate = useNavigate();
 
   const [dropdownOpen, setDropdownOpen] = useState(false);
+  const [notificationOpen, setNotificationOpen] = useState(false);
+
   const [profile, setProfile] = useState(null);
   const [signingOut, setSigningOut] = useState(false);
 
-  const dropdownRef = useRef(null);
+  const [notifications, setNotifications] = useState([]);
+  const [notificationLoading, setNotificationLoading] = useState(false);
+  const [markingAll, setMarkingAll] = useState(false);
 
-  // Load logged-in user's profile
+  const dropdownRef = useRef(null);
+  const notificationRef = useRef(null);
+
+  const unreadCount = notifications.filter(
+    (notification) => !notification.is_read
+  ).length;
+
+  // Load notifications for the logged-in user.
+  const loadNotifications = useCallback(async (userId) => {
+    if (!userId) return;
+
+    const { data, error } = await supabase
+      .from("notifications")
+      .select(
+        "id, title, message, type, is_read, metadata, created_at"
+      )
+      .eq("recipient_id", userId)
+      .order("created_at", { ascending: false })
+      .limit(8);
+
+    if (error) throw error;
+
+    setNotifications(data || []);
+  }, []);
+
+  // Load profile and subscribe to notification changes.
   useEffect(() => {
     let mounted = true;
+    let notificationChannel = null;
 
-    async function loadUserProfile() {
+    async function initializeTopbar() {
       try {
         const {
           data: { user },
@@ -40,7 +105,6 @@ function Topbar({ onMenuClick }) {
         } = await supabase.auth.getUser();
 
         if (authError) throw authError;
-
         if (!user) return;
 
         const { data, error } = await supabase
@@ -51,25 +115,66 @@ function Topbar({ onMenuClick }) {
 
         if (error) throw error;
 
-        if (mounted) {
-          setProfile({
-            ...data,
-            email: user.email,
-          });
+        if (!mounted) return;
+
+        setProfile({
+          ...data,
+          email: user.email,
+          id: user.id,
+        });
+
+        // Notifications are created for Admin recipients.
+        if (data.role === "admin") {
+          setNotificationLoading(true);
+
+          try {
+            await loadNotifications(user.id);
+          } finally {
+            if (mounted) setNotificationLoading(false);
+          }
+
+          if (!mounted) return;
+
+          notificationChannel = supabase
+            .channel(`topbar-notifications-${user.id}`)
+            .on(
+              "postgres_changes",
+              {
+                event: "*",
+                schema: "public",
+                table: "notifications",
+                filter: `recipient_id=eq.${user.id}`,
+              },
+              () => {
+                loadNotifications(user.id).catch((err) => {
+                  console.error(
+                    "Topbar notification refresh error:",
+                    err
+                  );
+                });
+              }
+            )
+            .subscribe();
+        } else {
+          setNotifications([]);
         }
       } catch (error) {
-        console.error("Unable to load topbar profile:", error);
+        console.error("Unable to initialize topbar:", error);
       }
     }
 
-    loadUserProfile();
+    initializeTopbar();
 
     return () => {
       mounted = false;
-    };
-  }, []);
 
-  // Close dropdown when clicking outside
+      if (notificationChannel) {
+        supabase.removeChannel(notificationChannel);
+      }
+    };
+  }, [loadNotifications]);
+
+  // Close dropdowns when clicking outside.
   useEffect(() => {
     function handleOutsideClick(event) {
       if (
@@ -77,6 +182,13 @@ function Topbar({ onMenuClick }) {
         !dropdownRef.current.contains(event.target)
       ) {
         setDropdownOpen(false);
+      }
+
+      if (
+        notificationRef.current &&
+        !notificationRef.current.contains(event.target)
+      ) {
+        setNotificationOpen(false);
       }
     }
 
@@ -90,13 +202,11 @@ function Topbar({ onMenuClick }) {
     };
   }, []);
 
-  // Navigate to profile
   function handleProfileClick() {
     setDropdownOpen(false);
     navigate("/profile");
   }
 
-  // Sign out
   async function handleSignOut() {
     setSigningOut(true);
 
@@ -106,6 +216,9 @@ function Topbar({ onMenuClick }) {
       if (error) throw error;
 
       setDropdownOpen(false);
+      setNotificationOpen(false);
+      setNotifications([]);
+
       navigate("/", { replace: true });
     } catch (error) {
       console.error("Sign out error:", error);
@@ -113,6 +226,72 @@ function Topbar({ onMenuClick }) {
     } finally {
       setSigningOut(false);
     }
+  }
+
+  async function markNotificationAsRead(notificationId) {
+    if (!profile?.id) return;
+
+    try {
+      const { error } = await supabase
+        .from("notifications")
+        .update({ is_read: true })
+        .eq("id", notificationId)
+        .eq("recipient_id", profile.id)
+        .eq("is_read", false);
+
+      if (error) throw error;
+
+      setNotifications((previous) =>
+        previous.map((notification) =>
+          notification.id === notificationId
+            ? { ...notification, is_read: true }
+            : notification
+        )
+      );
+    } catch (error) {
+      console.error("Unable to mark notification as read:", error);
+    }
+  }
+
+  async function handleMarkAllAsRead() {
+    if (!profile?.id || unreadCount === 0 || markingAll) return;
+
+    setMarkingAll(true);
+
+    try {
+      const { error } = await supabase
+        .from("notifications")
+        .update({ is_read: true })
+        .eq("recipient_id", profile.id)
+        .eq("is_read", false);
+
+      if (error) throw error;
+
+      setNotifications((previous) =>
+        previous.map((notification) => ({
+          ...notification,
+          is_read: true,
+        }))
+      );
+    } catch (error) {
+      console.error("Unable to mark all notifications as read:", error);
+    } finally {
+      setMarkingAll(false);
+    }
+  }
+
+  async function handleNotificationClick(notification) {
+    if (!notification.is_read) {
+      await markNotificationAsRead(notification.id);
+    }
+
+    setNotificationOpen(false);
+    navigate("/notifications");
+  }
+
+  function openAllNotifications() {
+    setNotificationOpen(false);
+    navigate("/notifications");
   }
 
   const fullName = profile?.full_name || "My Account";
@@ -173,16 +352,164 @@ function Topbar({ onMenuClick }) {
           )}
         </button>
 
-        {/* Notifications */}
-        <button
-          onClick={() => navigate("/notifications")}
-          className="secondary-button !p-2.5 relative"
-          aria-label="Notifications"
-        >
-          <Bell size={18} />
+        {/* Notification bell and dropdown */}
+        <div className="relative" ref={notificationRef}>
+          <button
+            type="button"
+            onClick={() => {
+              setNotificationOpen((previous) => !previous);
+              setDropdownOpen(false);
+            }}
+            className="secondary-button !p-2.5 relative"
+            aria-label={`Notifications, ${unreadCount} unread`}
+            aria-expanded={notificationOpen}
+          >
+            <Bell size={18} />
 
-          <span className="absolute top-1.5 right-1.5 w-2 h-2 bg-red-500 rounded-full" />
-        </button>
+            {unreadCount > 0 && (
+              <>
+                <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-red-500 text-white text-[10px] font-bold flex items-center justify-center border-2 border-[var(--surface)]">
+                  {unreadCount > 99 ? "99+" : unreadCount}
+                </span>
+
+                <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-red-500 animate-ping opacity-50" />
+              </>
+            )}
+          </button>
+
+          {notificationOpen && (
+            <div className="absolute right-0 top-full mt-3 w-[min(380px,calc(100vw-24px))] rounded-2xl border border-[var(--border)] bg-[var(--surface)] shadow-2xl z-[100] overflow-hidden">
+              {/* Header */}
+              <div className="p-4 border-b border-[var(--border)] flex items-center justify-between gap-3">
+                <div>
+                  <h3 className="font-semibold text-sm">
+                    Notifications
+                  </h3>
+
+                  <p className="text-xs muted-text mt-1">
+                    {unreadCount > 0
+                      ? `${unreadCount} unread notification${unreadCount === 1 ? "" : "s"}`
+                      : "You're all caught up"}
+                  </p>
+                </div>
+
+                {unreadCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleMarkAllAsRead}
+                    disabled={markingAll}
+                    className="text-xs font-medium text-blue-500 hover:text-blue-600 disabled:opacity-50 flex items-center gap-1"
+                  >
+                    {markingAll ? (
+                      <LoaderCircle
+                        size={14}
+                        className="animate-spin"
+                      />
+                    ) : (
+                      <CheckCheck size={14} />
+                    )}
+
+                    Mark all read
+                  </button>
+                )}
+              </div>
+
+              {/* Notification items */}
+              <div className="max-h-[390px] overflow-y-auto">
+                {notificationLoading ? (
+                  <div className="p-8 flex flex-col items-center justify-center">
+                    <LoaderCircle
+                      size={25}
+                      className="animate-spin text-blue-500"
+                    />
+
+                    <p className="text-xs muted-text mt-3">
+                      Loading notifications...
+                    </p>
+                  </div>
+                ) : notifications.length === 0 ? (
+                  <div className="p-8 text-center">
+                    <div className="w-12 h-12 rounded-xl bg-[var(--surface-secondary)] flex items-center justify-center mx-auto muted-text">
+                      <Inbox size={23} />
+                    </div>
+
+                    <p className="text-sm font-medium mt-3">
+                      No notifications yet
+                    </p>
+
+                    <p className="text-xs muted-text mt-1">
+                      New business updates will appear here.
+                    </p>
+                  </div>
+                ) : (
+                  notifications.map((notification) => (
+                    <button
+                      type="button"
+                      key={notification.id}
+                      onClick={() =>
+                        handleNotificationClick(notification)
+                      }
+                      className={`w-full p-4 flex items-start gap-3 text-left border-b border-[var(--border)] last:border-b-0 hover:bg-[var(--surface-secondary)] transition-colors ${
+                        !notification.is_read
+                          ? "bg-blue-500/[0.045]"
+                          : ""
+                      }`}
+                    >
+                      <div className="w-10 h-10 rounded-xl bg-blue-500/10 text-blue-500 flex items-center justify-center shrink-0">
+                        {notification.type === "employee_joined" ? (
+                          <Users size={19} />
+                        ) : (
+                          <Bell size={19} />
+                        )}
+                      </div>
+
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-2">
+                          <p className="text-sm font-semibold truncate">
+                            {notification.title}
+                          </p>
+
+                          {!notification.is_read && (
+                            <span className="w-2 h-2 rounded-full bg-blue-500 shrink-0" />
+                          )}
+                        </div>
+
+                        <p className="text-xs muted-text mt-1 leading-5 line-clamp-2">
+                          {notification.message}
+                        </p>
+
+                        {notification.metadata?.employee_role && (
+                          <span className="inline-block mt-2 text-[10px] px-2 py-1 rounded-md bg-blue-500/10 text-blue-500 font-medium">
+                            {formatRole(
+                              notification.metadata.employee_role
+                            )}
+                          </span>
+                        )}
+
+                        <p className="text-[10px] muted-text mt-2 flex items-center gap-1">
+                          <Clock size={11} />
+                          {relativeTime(notification.created_at)}
+                        </p>
+                      </div>
+                    </button>
+                  ))
+                )}
+              </div>
+
+              {/* Footer */}
+              <div className="p-3 border-t border-[var(--border)]">
+                <button
+                  type="button"
+                  onClick={openAllNotifications}
+                  className="w-full flex items-center justify-center gap-2 text-sm font-semibold text-blue-500 hover:text-blue-600 py-2"
+                >
+                  View all notifications
+                  <ExternalLink size={15} />
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
 
         {/* User profile dropdown */}
         <div
@@ -191,12 +518,14 @@ function Topbar({ onMenuClick }) {
         >
           <button
             type="button"
-            onClick={() => setDropdownOpen((previous) => !previous)}
+            onClick={() => {
+              setDropdownOpen((previous) => !previous);
+              setNotificationOpen(false);
+            }}
             className="flex items-center gap-2 rounded-xl p-1.5 hover:bg-[var(--surface-secondary)] transition-colors"
             aria-expanded={dropdownOpen}
             aria-label="Open account menu"
           >
-            {/* Profile image */}
             <div className="w-9 h-9 rounded-full overflow-hidden bg-blue-600 text-white flex items-center justify-center text-sm font-bold shrink-0">
               {profile?.avatar_url ? (
                 <img
@@ -209,7 +538,6 @@ function Topbar({ onMenuClick }) {
               )}
             </div>
 
-            {/* User information */}
             <div className="hidden md:block text-left max-w-36">
               <p className="text-xs font-semibold truncate">
                 {fullName}
@@ -228,11 +556,8 @@ function Topbar({ onMenuClick }) {
             />
           </button>
 
-          {/* Dropdown menu */}
           {dropdownOpen && (
             <div className="absolute right-0 top-full mt-3 w-64 rounded-xl border border-[var(--border)] bg-[var(--surface)] shadow-xl z-50 overflow-hidden">
-
-              {/* Account header */}
               <div className="p-4 border-b border-[var(--border)]">
                 <div className="flex items-center gap-3">
                   <div className="w-11 h-11 rounded-full overflow-hidden bg-blue-600 text-white flex items-center justify-center font-bold shrink-0">
@@ -265,19 +590,17 @@ function Topbar({ onMenuClick }) {
                 </div>
               </div>
 
-              {/* Menu items */}
               <div className="p-2">
-
                 <button
                   type="button"
-                  onClick={handleProfileClick}
+                  onClick={() => {
+                    setDropdownOpen(false);
+                    navigate("/profile");
+                  }}
                   className="w-full flex items-center gap-3 px-3 py-3 rounded-lg text-sm hover:bg-[var(--surface-secondary)] transition-colors text-left"
                 >
                   <User size={17} className="text-blue-500" />
-
-                  <span className="flex-1">
-                    My Profile
-                  </span>
+                  <span className="flex-1">My Profile</span>
                 </button>
 
                 <button
@@ -289,17 +612,11 @@ function Topbar({ onMenuClick }) {
                   className="w-full flex items-center gap-3 px-3 py-3 rounded-lg text-sm hover:bg-[var(--surface-secondary)] transition-colors text-left"
                 >
                   <Settings size={17} className="muted-text" />
-
-                  <span className="flex-1">
-                    Settings
-                  </span>
+                  <span className="flex-1">Settings</span>
                 </button>
-
               </div>
 
-              {/* Sign out */}
               <div className="p-2 border-t border-[var(--border)]">
-
                 <button
                   type="button"
                   onClick={handleSignOut}
@@ -319,9 +636,7 @@ function Topbar({ onMenuClick }) {
                     {signingOut ? "Signing out..." : "Sign Out"}
                   </span>
                 </button>
-
               </div>
-
             </div>
           )}
         </div>
