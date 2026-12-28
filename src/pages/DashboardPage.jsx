@@ -1,5 +1,11 @@
 
-import React, { useEffect, useState } from "react";
+import React, {
+    useCallback,
+    useEffect,
+    useMemo,
+    useState,
+} from "react";
+
 import { Link, useOutletContext } from "react-router-dom";
 import { supabase } from "../lib/supabase";
 
@@ -8,12 +14,9 @@ import {
     Boxes,
     AlertTriangle,
     DollarSign,
-    ArrowUpRight,
-    ArrowDownRight,
     Activity,
     Users,
     ShoppingCart,
-    ClipboardList,
     Truck,
     BarChart3,
     Plus,
@@ -21,75 +24,102 @@ import {
     Warehouse,
     PackageCheck,
     PackageMinus,
+    PackageX,
     ShieldCheck,
     BriefcaseBusiness,
+    ArrowDownToLine,
+    ArrowUpFromLine,
+    Clock,
 } from "lucide-react";
 
 import {
     ResponsiveContainer,
-    BarChart,
-    Bar,
     CartesianGrid,
     XAxis,
     YAxis,
     Tooltip,
     Legend,
+    Area,
+    AreaChart,
 } from "recharts";
 
 import PageHeader from "../components/common/PageHeader";
 import Card from "../components/common/Card";
 
+const TRANSACTION_FETCH_SIZE = 1000;
+const LOW_STOCK_LIMIT = 10;
+
 // ==========================================
-// DEMONSTRATION DATA
-// Replace with Supabase data when connecting
+// FORMATTING HELPERS
 // ==========================================
 
-const movementData = [
-    { month: "Jan", received: 420, issued: 280 },
-    { month: "Feb", received: 350, issued: 310 },
-    { month: "Mar", received: 520, issued: 390 },
-    { month: "Apr", received: 450, issued: 340 },
-    { month: "May", received: 620, issued: 430 },
-    { month: "Jun", received: 570, issued: 460 },
-    { month: "Jul", received: 690, issued: 510 },
-];
+const formatNumber = (value) =>
+    new Intl.NumberFormat("en-US").format(Number(value || 0));
 
-const recentMovements = [
-    {
-        product: "Samsung Galaxy A55",
-        sku: "SAM-A55-001",
-        type: "Received",
-        quantity: "+15",
-        date: "Today, 10:30 AM",
-    },
-    {
-        product: "HP Pavilion Laptop",
-        sku: "HP-PAV-002",
-        type: "Issued",
-        quantity: "-3",
-        date: "Today, 09:15 AM",
-    },
-    {
-        product: "Logitech Wireless Mouse",
-        sku: "LOG-MOU-003",
-        type: "Received",
-        quantity: "+30",
-        date: "Yesterday",
-    },
-    {
-        product: "Apple iPad",
-        sku: "APL-IPD-004",
-        type: "Issued",
-        quantity: "-2",
-        date: "Yesterday",
-    },
-];
+const formatCurrency = (value) => {
+    const amount = Number(value || 0);
 
-const lowStock = [
-    { name: "Samsung Galaxy A55", sku: "SAM-A55-001", stock: 4 },
-    { name: "HP Pavilion Laptop", sku: "HP-PAV-002", stock: 3 },
-    { name: "Logitech Wireless Mouse", sku: "LOG-MOU-003", stock: 2 },
-];
+    return `Rs. ${new Intl.NumberFormat("en-US", {
+        notation: "compact",
+        maximumFractionDigits: 2,
+    }).format(amount)}`;
+};
+
+const formatDate = (value) => {
+    if (!value) return "—";
+
+    return new Date(value).toLocaleString("en-LK", {
+        year: "numeric",
+        month: "short",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+    });
+};
+
+// ==========================================
+// FETCH ALL INVENTORY TRANSACTIONS
+// ==========================================
+
+async function fetchAllTransactions(businessId, startDate) {
+    let allTransactions = [];
+    let offset = 0;
+
+    while (true) {
+        const { data, error } = await supabase
+            .from("inventory_transactions")
+            .select(`
+                id,
+                business_id,
+                product_id,
+                movement_type,
+                quantity,
+                previous_quantity,
+                new_quantity,
+                notes,
+                created_by,
+                created_at
+            `)
+            .eq("business_id", businessId)
+            .gte("created_at", startDate.toISOString())
+            .order("created_at", { ascending: true })
+            .range(offset, offset + TRANSACTION_FETCH_SIZE - 1);
+
+        if (error) throw error;
+
+        const batch = data || [];
+
+        allTransactions = allTransactions.concat(batch);
+
+        if (batch.length < TRANSACTION_FETCH_SIZE) {
+            break;
+        }
+
+        offset += TRANSACTION_FETCH_SIZE;
+    }
+
+    return allTransactions;
+}
 
 // ==========================================
 // ROLE CONFIGURATION
@@ -102,36 +132,6 @@ const DASHBOARD_CONFIG = {
             "Monitor your business, inventory performance and team activities.",
         welcome: "Business Overview",
         icon: ShieldCheck,
-        stats: [
-            {
-                title: "Total Products",
-                value: "1,284",
-                change: "+12.5%",
-                positive: true,
-                icon: Package,
-            },
-            {
-                title: "Inventory Value",
-                value: "Rs. 2.45M",
-                change: "+8.2%",
-                positive: true,
-                icon: DollarSign,
-            },
-            {
-                title: "Low Stock Items",
-                value: "24",
-                change: "+4 items",
-                positive: false,
-                icon: AlertTriangle,
-            },
-            {
-                title: "Out of Stock",
-                value: "08",
-                change: "-2 items",
-                positive: true,
-                icon: Boxes,
-            },
-        ],
         showFinancials: true,
         showChart: true,
         showTeam: true,
@@ -144,36 +144,6 @@ const DASHBOARD_CONFIG = {
             "Monitor inventory operations, purchasing and business performance.",
         welcome: "Operations Overview",
         icon: BriefcaseBusiness,
-        stats: [
-            {
-                title: "Total Products",
-                value: "1,284",
-                change: "+12.5%",
-                positive: true,
-                icon: Package,
-            },
-            {
-                title: "Pending Purchases",
-                value: "12",
-                change: "+3 orders",
-                positive: false,
-                icon: ShoppingCart,
-            },
-            {
-                title: "Low Stock Items",
-                value: "24",
-                change: "+4 items",
-                positive: false,
-                icon: AlertTriangle,
-            },
-            {
-                title: "Stock Movements",
-                value: "156",
-                change: "+18.4%",
-                positive: true,
-                icon: Activity,
-            },
-        ],
         showFinancials: false,
         showChart: true,
         showTeam: false,
@@ -186,36 +156,6 @@ const DASHBOARD_CONFIG = {
             "Manage daily inventory activities and monitor product stock.",
         welcome: "Daily Inventory Overview",
         icon: Warehouse,
-        stats: [
-            {
-                title: "Available Products",
-                value: "1,284",
-                change: "Current catalogue",
-                positive: true,
-                icon: Package,
-            },
-            {
-                title: "Items Received",
-                value: "18",
-                change: "Today's activity",
-                positive: true,
-                icon: PackageCheck,
-            },
-            {
-                title: "Items Issued",
-                value: "32",
-                change: "Today's activity",
-                positive: true,
-                icon: PackageMinus,
-            },
-            {
-                title: "Low Stock Items",
-                value: "24",
-                change: "Require attention",
-                positive: false,
-                icon: AlertTriangle,
-            },
-        ],
         showFinancials: false,
         showChart: false,
         showTeam: false,
@@ -325,7 +265,7 @@ function StatCard({ item }) {
     return (
         <Card>
             <div className="flex items-start justify-between">
-                <div>
+                <div className="min-w-0">
                     <p className="text-xs font-medium muted-text">
                         {item.title}
                     </p>
@@ -335,28 +275,14 @@ function StatCard({ item }) {
                     </h2>
                 </div>
 
-                <div className="rounded-xl bg-blue-500/10 p-3 text-blue-500">
+                <div className="shrink-0 rounded-xl bg-blue-500/10 p-3 text-blue-500">
                     <Icon size={21} />
                 </div>
             </div>
 
-            <div className="mt-4 flex items-center gap-1 text-xs">
-                {item.positive ? (
-                    <ArrowUpRight size={15} className="text-green-500" />
-                ) : (
-                    <ArrowDownRight size={15} className="text-red-500" />
-                )}
-
-                <span
-                    className={
-                        item.positive
-                            ? "text-green-500"
-                            : "text-red-500"
-                    }
-                >
-                    {item.change}
-                </span>
-            </div>
+            <p className="mt-4 text-xs muted-text">
+                {item.description}
+            </p>
         </Card>
     );
 }
@@ -381,11 +307,7 @@ function QuickActionCard({ item }) {
             className="group block rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 transition hover:-translate-y-1 hover:border-blue-500/50 hover:shadow-lg"
         >
             <div className="flex items-center justify-between">
-                <div
-                    className={`rounded-xl p-3 ${
-                        iconColors[item.color]
-                    }`}
-                >
+                <div className={`rounded-xl p-3 ${iconColors[item.color]}`}>
                     <Icon size={21} />
                 </div>
 
@@ -410,7 +332,11 @@ function QuickActionCard({ item }) {
 // LOW STOCK SECTION
 // ==========================================
 
-function LowStockSection() {
+function LowStockSection({
+    products = [],
+    loading = false,
+    error = "",
+}) {
     return (
         <Card>
             <div className="mb-5 flex items-center justify-between">
@@ -420,7 +346,7 @@ function LowStockSection() {
                     </h3>
 
                     <p className="mt-1 text-xs muted-text">
-                        Products requiring attention
+                        Products with 10 or fewer items remaining
                     </p>
                 </div>
 
@@ -430,39 +356,79 @@ function LowStockSection() {
                 />
             </div>
 
-            <div className="space-y-5">
-                {lowStock.map((item) => (
-                    <div key={item.sku}>
-                        <div className="flex justify-between gap-2">
-                            <div>
-                                <p className="text-xs font-semibold">
-                                    {item.name}
-                                </p>
+            {loading ? (
+                <div className="py-10 text-center">
+                    <p className="text-xs muted-text">
+                        Loading stock alerts...
+                    </p>
+                </div>
+            ) : error ? (
+                <div className="rounded-lg bg-red-500/10 p-4">
+                    <p className="text-xs font-medium text-red-500">
+                        Unable to load low-stock products.
+                    </p>
 
-                                <p className="mt-1 text-[10px] muted-text">
-                                    {item.sku}
-                                </p>
+                    <p className="mt-2 text-xs text-red-500">
+                        {error}
+                    </p>
+                </div>
+            ) : products.length === 0 ? (
+                <div className="rounded-xl bg-green-500/10 p-6 text-center">
+                    <PackageCheck
+                        size={30}
+                        className="mx-auto text-green-500"
+                    />
+
+                    <p className="mt-3 text-sm font-semibold text-green-600">
+                        All stock levels are healthy!
+                    </p>
+
+                    <p className="mt-1 text-xs muted-text">
+                        No products currently have 10 or fewer items.
+                    </p>
+                </div>
+            ) : (
+                <div className="space-y-5">
+                    {products.map((item) => {
+                        const quantity = Number(item.quantity) || 0;
+
+                        return (
+                            <div key={item.id}>
+                                <div className="flex justify-between gap-3">
+                                    <div className="min-w-0">
+                                        <p className="truncate text-xs font-semibold">
+                                            {item.product_name}
+                                        </p>
+
+                                        <p className="mt-1 text-[10px] muted-text">
+                                            {item.sku || "No SKU"}
+                                        </p>
+                                    </div>
+
+                                    <span className="shrink-0 text-xs font-bold text-amber-600">
+                                        {quantity} left
+                                    </span>
+                                </div>
+
+                                <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-[var(--surface-secondary)]">
+                                    <div
+                                        className="h-full rounded-full bg-amber-500"
+                                        style={{
+                                            width: `${Math.max(
+                                                0,
+                                                Math.min(
+                                                    (quantity / LOW_STOCK_LIMIT) * 100,
+                                                    100
+                                                )
+                                            )}%`,
+                                        }}
+                                    />
+                                </div>
                             </div>
-
-                            <span className="text-xs font-bold text-red-500">
-                                {item.stock} left
-                            </span>
-                        </div>
-
-                        <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-[var(--surface-secondary)]">
-                            <div
-                                className="h-full rounded-full bg-red-500"
-                                style={{
-                                    width: `${Math.min(
-                                        item.stock * 10,
-                                        100
-                                    )}%`,
-                                }}
-                            />
-                        </div>
-                    </div>
-                ))}
-            </div>
+                        );
+                    })}
+                </div>
+            )}
 
             <Link
                 to="/inventory"
@@ -479,7 +445,15 @@ function LowStockSection() {
 // STOCK MOVEMENT CHART
 // ==========================================
 
-function StockMovementChart() {
+function StockMovementChart({
+    data = [],
+    loading = false,
+    error = "",
+}) {
+    const hasMovement = data.some(
+        (item) => item.received > 0 || item.issued > 0
+    );
+
     return (
         <Card>
             <div className="mb-5 flex items-center justify-between">
@@ -494,108 +468,167 @@ function StockMovementChart() {
                 </div>
 
                 <span className="text-xs muted-text">
-                    7 months
+                    Last 7 months
                 </span>
             </div>
 
-            <div className="h-[270px] w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                    <AreaChart data={movementData}>
-                        <defs>
-                            <linearGradient
-                                id="receivedGradient"
-                                x1="0"
-                                y1="0"
-                                x2="0"
-                                y2="1"
-                            >
-                                <stop
-                                    offset="0%"
-                                    stopColor="#2563eb"
-                                    stopOpacity={0.3}
-                                />
-                                <stop
-                                    offset="100%"
-                                    stopColor="#2563eb"
-                                    stopOpacity={0}
-                                />
-                            </linearGradient>
+            {loading ? (
+                <div className="flex h-[270px] items-center justify-center">
+                    <p className="text-xs muted-text">
+                        Loading stock movement data...
+                    </p>
+                </div>
+            ) : error ? (
+                <div className="flex h-[270px] items-center justify-center">
+                    <p className="max-w-sm text-center text-xs text-red-500">
+                        Unable to load stock movements: {error}
+                    </p>
+                </div>
+            ) : !hasMovement ? (
+                <div className="flex h-[270px] flex-col items-center justify-center text-center">
+                    <Activity
+                        size={34}
+                        className="text-[var(--muted)]"
+                    />
 
-                            <linearGradient
-                                id="issuedGradient"
-                                x1="0"
-                                y1="0"
-                                x2="0"
-                                y2="1"
-                            >
-                                <stop
-                                    offset="0%"
-                                    stopColor="#06b6d4"
-                                    stopOpacity={0.25}
-                                />
-                                <stop
-                                    offset="100%"
-                                    stopColor="#06b6d4"
-                                    stopOpacity={0}
-                                />
-                            </linearGradient>
-                        </defs>
+                    <p className="mt-3 text-sm font-semibold">
+                        No stock movements yet
+                    </p>
 
-                        <CartesianGrid
-                            stroke="var(--border)"
-                            strokeDasharray="3 3"
-                            vertical={false}
-                        />
+                    <p className="mt-1 text-xs muted-text">
+                        Stock receiving and issuing records will appear here.
+                    </p>
+                </div>
+            ) : (
+                <div className="h-[270px] w-full">
+                    <ResponsiveContainer width="100%" height="100%">
+                        <AreaChart data={data}>
+                            <defs>
+                                <linearGradient
+                                    id="receivedGradient"
+                                    x1="0"
+                                    y1="0"
+                                    x2="0"
+                                    y2="1"
+                                >
+                                    <stop
+                                        offset="0%"
+                                        stopColor="#2563eb"
+                                        stopOpacity={0.3}
+                                    />
 
-                        <XAxis
-                            dataKey="month"
-                            tick={{
-                                fill: "var(--text-secondary)",
-                                fontSize: 11,
-                            }}
-                            axisLine={false}
-                            tickLine={false}
-                        />
+                                    <stop
+                                        offset="100%"
+                                        stopColor="#2563eb"
+                                        stopOpacity={0}
+                                    />
+                                </linearGradient>
 
-                        <YAxis
-                            tick={{
-                                fill: "var(--text-secondary)",
-                                fontSize: 11,
-                            }}
-                            axisLine={false}
-                            tickLine={false}
-                        />
+                                <linearGradient
+                                    id="issuedGradient"
+                                    x1="0"
+                                    y1="0"
+                                    x2="0"
+                                    y2="1"
+                                >
+                                    <stop
+                                        offset="0%"
+                                        stopColor="#06b6d4"
+                                        stopOpacity={0.25}
+                                    />
 
-                        <Tooltip
-                            contentStyle={{
-                                background: "var(--surface)",
-                                border: "1px solid var(--border)",
-                                borderRadius: "10px",
-                                color: "var(--text)",
-                            }}
-                        />
+                                    <stop
+                                        offset="100%"
+                                        stopColor="#06b6d4"
+                                        stopOpacity={0}
+                                    />
+                                </linearGradient>
+                            </defs>
 
-                        <Area
-                            type="monotone"
-                            dataKey="received"
-                            name="Received"
-                            stroke="#2563eb"
-                            fill="url(#receivedGradient)"
-                            strokeWidth={2}
-                        />
+                            <CartesianGrid
+                                stroke="var(--border)"
+                                strokeDasharray="3 3"
+                                vertical={false}
+                            />
 
-                        <Area
-                            type="monotone"
-                            dataKey="issued"
-                            name="Issued"
-                            stroke="#06b6d4"
-                            fill="url(#issuedGradient)"
-                            strokeWidth={2}
-                        />
-                    </AreaChart>
-                </ResponsiveContainer>
-            </div>
+                            <XAxis
+                                dataKey="month"
+                                tick={{
+                                    fill: "var(--text-secondary)",
+                                    fontSize: 11,
+                                }}
+                                axisLine={false}
+                                tickLine={false}
+                            />
+
+                            <YAxis
+                                allowDecimals={false}
+                                tick={{
+                                    fill: "var(--text-secondary)",
+                                    fontSize: 11,
+                                }}
+                                axisLine={false}
+                                tickLine={false}
+                            />
+
+                            <Tooltip
+                                contentStyle={{
+                                    background: "var(--surface)",
+                                    border: "1px solid var(--border)",
+                                    borderRadius: "10px",
+                                    color: "var(--text)",
+                                }}
+                            />
+
+                            <Legend />
+
+                            <Area
+                                type="monotone"
+                                dataKey="received"
+                                name="Received"
+                                stroke="#2563eb"
+                                fill="url(#receivedGradient)"
+                                strokeWidth={2}
+                            />
+
+                            <Area
+                                type="monotone"
+                                dataKey="issued"
+                                name="Issued"
+                                stroke="#06b6d4"
+                                fill="url(#issuedGradient)"
+                                strokeWidth={2}
+                            />
+                        </AreaChart>
+                    </ResponsiveContainer>
+                </div>
+            )}
         </Card>
+    );
+}
+
+// ==========================================
+// MOVEMENT BADGE
+// ==========================================
+
+function MovementBadge({ type }) {
+    const isReceived = type === "stock_in";
+
+    return (
+        <span
+            className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10px] font-semibold ${isReceived
+                    ? "bg-green-500/10 text-green-500"
+                    : "bg-blue-500/10 text-blue-500"
+                }`}
+        >
+            {isReceived ? (
+                <ArrowDownToLine size={12} />
+            ) : (
+                <ArrowUpFromLine size={12} />
+            )}
+
+            {isReceived ? "Received" : "Issued"}
+        </span>
     );
 }
 
@@ -603,7 +636,19 @@ function StockMovementChart() {
 // RECENT MOVEMENTS
 // ==========================================
 
-function RecentMovements({ title }) {
+function RecentMovements({
+    title,
+    transactions = [],
+    products = [],
+    loading = false,
+    error = "",
+}) {
+    const productMap = useMemo(() => {
+        return new Map(
+            products.map((product) => [product.id, product])
+        );
+    }, [products]);
+
     return (
         <Card>
             <div className="mb-5 flex items-center justify-between">
@@ -617,68 +662,109 @@ function RecentMovements({ title }) {
                     </p>
                 </div>
 
-                <Activity size={20} className="text-blue-500" />
+                <Activity
+                    size={20}
+                    className="text-blue-500"
+                />
             </div>
 
-            <div className="overflow-x-auto">
-                <table className="w-full min-w-[600px] text-left">
-                    <thead>
-                        <tr className="border-b border-[var(--border)]">
-                            {[
-                                "Product",
-                                "SKU",
-                                "Movement",
-                                "Quantity",
-                                "Date",
-                            ].map((heading) => (
-                                <th
-                                    key={heading}
-                                    className="px-3 py-3 text-xs font-semibold muted-text"
-                                >
-                                    {heading}
-                                </th>
-                            ))}
-                        </tr>
-                    </thead>
+            {loading ? (
+                <div className="py-10 text-center">
+                    <p className="text-xs muted-text">
+                        Loading recent movements...
+                    </p>
+                </div>
+            ) : error ? (
+                <div className="rounded-lg bg-red-500/10 p-4">
+                    <p className="text-xs text-red-500">
+                        Unable to load recent movements: {error}
+                    </p>
+                </div>
+            ) : transactions.length === 0 ? (
+                <div className="py-10 text-center">
+                    <Clock
+                        size={30}
+                        className="mx-auto text-[var(--muted)]"
+                    />
 
-                    <tbody>
-                        {recentMovements.map((movement, index) => (
-                            <tr
-                                key={`${movement.sku}-${index}`}
-                                className="border-b border-[var(--border)] last:border-0"
-                            >
-                                <td className="px-3 py-4 text-xs font-semibold">
-                                    {movement.product}
-                                </td>
+                    <p className="mt-3 text-sm font-semibold">
+                        No stock movements recorded
+                    </p>
 
-                                <td className="px-3 py-4 text-xs muted-text">
-                                    {movement.sku}
-                                </td>
-
-                                <td className="px-3 py-4">
-                                    <span
-                                        className={`rounded-md px-2 py-1 text-[10px] font-semibold ${
-                                            movement.type === "Received"
-                                                ? "bg-green-500/10 text-green-500"
-                                                : "bg-blue-500/10 text-blue-500"
-                                        }`}
+                    <p className="mt-1 text-xs muted-text">
+                        Your recent stock activity will appear here.
+                    </p>
+                </div>
+            ) : (
+                <div className="overflow-x-auto">
+                    <table className="w-full min-w-[600px] text-left">
+                        <thead>
+                            <tr className="border-b border-[var(--border)]">
+                                {[
+                                    "Product",
+                                    "SKU",
+                                    "Movement",
+                                    "Quantity",
+                                    "Date",
+                                ].map((heading) => (
+                                    <th
+                                        key={heading}
+                                        className="px-3 py-3 text-xs font-semibold muted-text"
                                     >
-                                        {movement.type}
-                                    </span>
-                                </td>
-
-                                <td className="px-3 py-4 text-xs font-semibold">
-                                    {movement.quantity}
-                                </td>
-
-                                <td className="px-3 py-4 text-xs muted-text">
-                                    {movement.date}
-                                </td>
+                                        {heading}
+                                    </th>
+                                ))}
                             </tr>
-                        ))}
-                    </tbody>
-                </table>
-            </div>
+                        </thead>
+
+                        <tbody>
+                            {transactions.map((transaction) => {
+                                const product = productMap.get(
+                                    transaction.product_id
+                                );
+
+                                const isReceived =
+                                    transaction.movement_type === "stock_in";
+
+                                return (
+                                    <tr
+                                        key={transaction.id}
+                                        className="border-b border-[var(--border)] last:border-0"
+                                    >
+                                        <td className="px-3 py-4 text-xs font-semibold">
+                                            {product?.product_name || "Product"}
+                                        </td>
+
+                                        <td className="px-3 py-4 text-xs muted-text">
+                                            {product?.sku || "—"}
+                                        </td>
+
+                                        <td className="px-3 py-4">
+                                            <MovementBadge
+                                                type={transaction.movement_type}
+                                            />
+                                        </td>
+
+                                        <td
+                                            className={`px-3 py-4 text-xs font-semibold ${isReceived
+                                                    ? "text-green-500"
+                                                    : "text-blue-500"
+                                                }`}
+                                        >
+                                            {isReceived ? "+" : "-"}
+                                            {formatNumber(transaction.quantity)}
+                                        </td>
+
+                                        <td className="whitespace-nowrap px-3 py-4 text-xs muted-text">
+                                            {formatDate(transaction.created_at)}
+                                        </td>
+                                    </tr>
+                                );
+                            })}
+                        </tbody>
+                    </table>
+                </div>
+            )}
 
             <Link
                 to="/inventory"
@@ -696,8 +782,11 @@ function RecentMovements({ title }) {
 // ==========================================
 
 function DashboardPage() {
-    // Role is provided by your existing ProtectedRoute.
     const outletContext = useOutletContext() || {};
+
+    const businessId =
+        outletContext.businessId ||
+        outletContext.membership?.business_id;
 
     const role =
         outletContext.role ||
@@ -713,6 +802,461 @@ function DashboardPage() {
     const quickActions =
         QUICK_ACTIONS[role] ||
         QUICK_ACTIONS.inventory_staff;
+
+    const [products, setProducts] = useState([]);
+    const [transactions, setTransactions] = useState([]);
+
+    const [dashboardLoading, setDashboardLoading] = useState(true);
+    const [movementLoading, setMovementLoading] = useState(true);
+
+    const [dashboardError, setDashboardError] = useState("");
+    const [movementError, setMovementError] = useState("");
+
+    // ==========================================
+    // LOAD DASHBOARD DATA
+    // ==========================================
+
+    const fetchDashboardData = useCallback(
+        async (showLoading = false) => {
+            if (!businessId) {
+                setProducts([]);
+                setTransactions([]);
+
+                setDashboardError(
+                    "Business information is unavailable. Please check your account membership."
+                );
+
+                setMovementError(
+                    "Business information is unavailable."
+                );
+
+                setDashboardLoading(false);
+                setMovementLoading(false);
+
+                return;
+            }
+
+            if (showLoading) {
+                setDashboardLoading(true);
+                setMovementLoading(true);
+            }
+
+            setDashboardError("");
+            setMovementError("");
+
+            // Fetch active products.
+            try {
+                const { data, error } = await supabase
+                    .from("products")
+                    .select(`
+                        id,
+                        business_id,
+                        product_name,
+                        sku,
+                        quantity,
+                        purchase_price,
+                        selling_price,
+                        reorder_level,
+                        is_active
+                    `)
+                    .eq("business_id", businessId)
+                    .eq("is_active", true)
+                    .order("product_name", { ascending: true });
+
+                if (error) throw error;
+
+                setProducts(data || []);
+            } catch (error) {
+                console.error("Dashboard products error:", error);
+
+                setProducts([]);
+                setDashboardError(
+                    error.message || "Unable to load product information."
+                );
+            } finally {
+                setDashboardLoading(false);
+            }
+
+            // Fetch inventory transactions for the last seven months.
+            try {
+                const now = new Date();
+
+                const startDate = new Date(
+                    now.getFullYear(),
+                    now.getMonth() - 6,
+                    1
+                );
+
+                const history = await fetchAllTransactions(
+                    businessId,
+                    startDate
+                );
+
+                setTransactions(history);
+            } catch (error) {
+                console.error("Dashboard transactions error:", error);
+
+                setTransactions([]);
+
+                setMovementError(
+                    error.message || "Unable to load inventory transactions."
+                );
+            } finally {
+                setMovementLoading(false);
+            }
+        },
+        [businessId]
+    );
+
+    // ==========================================
+    // INITIAL LOAD + REALTIME UPDATES
+    // ==========================================
+
+    useEffect(() => {
+        fetchDashboardData(true);
+
+        if (!businessId) return undefined;
+
+        const channel = supabase
+            .channel(`dashboard-live-${businessId}`)
+            .on(
+                "postgres_changes",
+                {
+                    event: "*",
+                    schema: "public",
+                    table: "products",
+                    filter: `business_id=eq.${businessId}`,
+                },
+                () => {
+                    fetchDashboardData(false);
+                }
+            )
+            .on(
+                "postgres_changes",
+                {
+                    event: "*",
+                    schema: "public",
+                    table: "inventory_transactions",
+                    filter: `business_id=eq.${businessId}`,
+                },
+                () => {
+                    fetchDashboardData(false);
+                }
+            )
+            .subscribe();
+
+        return () => {
+            supabase.removeChannel(channel);
+        };
+    }, [businessId, fetchDashboardData]);
+
+    // ==========================================
+    // PRODUCT STATISTICS
+    // ==========================================
+
+    const productStats = useMemo(() => {
+        const totalProducts = products.length;
+
+        const totalUnits = products.reduce(
+            (sum, product) =>
+                sum + Number(product.quantity || 0),
+            0
+        );
+
+        const inventoryValue = products.reduce(
+            (sum, product) => {
+                const quantity = Number(product.quantity || 0);
+                const purchasePrice = Number(product.purchase_price || 0);
+
+                return sum + quantity * purchasePrice;
+            },
+            0
+        );
+
+        const lowStockProducts = products.filter((product) => {
+            const quantity = Number(product.quantity || 0);
+
+            return quantity > 0 && quantity <= LOW_STOCK_LIMIT;
+        });
+
+        const outOfStockProducts = products.filter(
+            (product) => Number(product.quantity || 0) <= 0
+        );
+
+        return {
+            totalProducts,
+            totalUnits,
+            inventoryValue,
+            lowStockProducts,
+            outOfStockProducts,
+        };
+    }, [products]);
+
+    // ==========================================
+    // TODAY'S MOVEMENT STATISTICS
+    // ==========================================
+
+    const todayStats = useMemo(() => {
+        const now = new Date();
+
+        const startOfToday = new Date(
+            now.getFullYear(),
+            now.getMonth(),
+            now.getDate()
+        );
+
+        let received = 0;
+        let issued = 0;
+
+        transactions.forEach((transaction) => {
+            if (!transaction.created_at) return;
+
+            const transactionDate = new Date(transaction.created_at);
+
+            if (transactionDate < startOfToday) return;
+
+            const quantity = Number(transaction.quantity || 0);
+
+            if (transaction.movement_type === "stock_in") {
+                received += quantity;
+            } else if (transaction.movement_type === "stock_out") {
+                issued += quantity;
+            }
+        });
+
+        return {
+            received,
+            issued,
+        };
+    }, [transactions]);
+
+    // ==========================================
+    // RECENT MOVEMENTS
+    // ==========================================
+
+    const recentTransactions = useMemo(() => {
+        return [...transactions]
+            .sort(
+                (a, b) =>
+                    new Date(b.created_at) - new Date(a.created_at)
+            )
+            .slice(0, 6);
+    }, [transactions]);
+
+    // ==========================================
+    // MONTHLY CHART DATA
+    // ==========================================
+
+    const movementData = useMemo(() => {
+        const now = new Date();
+        const monthlyData = [];
+
+        for (let i = 6; i >= 0; i--) {
+            const date = new Date(
+                now.getFullYear(),
+                now.getMonth() - i,
+                1
+            );
+
+            monthlyData.push({
+                key: `${date.getFullYear()}-${String(
+                    date.getMonth() + 1
+                ).padStart(2, "0")}`,
+
+                month: date.toLocaleString("en-US", {
+                    month: "short",
+                }),
+
+                received: 0,
+                issued: 0,
+            });
+        }
+
+        const monthlyMap = new Map(
+            monthlyData.map((item) => [item.key, item])
+        );
+
+        transactions.forEach((transaction) => {
+            if (!transaction.created_at) return;
+
+            const date = new Date(transaction.created_at);
+
+            const key = `${date.getFullYear()}-${String(
+                date.getMonth() + 1
+            ).padStart(2, "0")}`;
+
+            const month = monthlyMap.get(key);
+
+            if (!month) return;
+
+            const quantity = Number(transaction.quantity || 0);
+
+            if (transaction.movement_type === "stock_in") {
+                month.received += quantity;
+            } else if (transaction.movement_type === "stock_out") {
+                month.issued += quantity;
+            }
+        });
+
+        return monthlyData.map(({ key, ...item }) => item);
+    }, [transactions]);
+
+    // ==========================================
+    // MANAGER MOVEMENT COUNT
+    // ==========================================
+
+    const last30DayMovementCount = useMemo(() => {
+        const startDate = new Date();
+
+        startDate.setDate(startDate.getDate() - 30);
+
+        return transactions.filter((transaction) => {
+            return (
+                transaction.created_at &&
+                new Date(transaction.created_at) >= startDate
+            );
+        }).length;
+    }, [transactions]);
+
+    // ==========================================
+    // ROLE-BASED DYNAMIC STATISTICS
+    // ==========================================
+
+    const stats = useMemo(() => {
+        const loadingValue = dashboardLoading ? "..." : null;
+
+        if (role === "admin") {
+            return [
+                {
+                    title: "Total Products",
+                    value:
+                        loadingValue ?? formatNumber(productStats.totalProducts),
+                    description: "Active products in your catalogue",
+                    icon: Package,
+                },
+                {
+                    title: "Inventory Value",
+                    value:
+                        loadingValue ?? formatCurrency(productStats.inventoryValue),
+                    description: "Current stock value at purchase cost",
+                    icon: DollarSign,
+                },
+                {
+                    title: "Low Stock Items",
+                    value:
+                        loadingValue ??
+                        formatNumber(productStats.lowStockProducts.length),
+                    description: "Products with 1–10 units remaining",
+                    icon: AlertTriangle,
+                },
+                {
+                    title: "Out of Stock",
+                    value:
+                        loadingValue ??
+                        formatNumber(productStats.outOfStockProducts.length),
+                    description: "Products with no available units",
+                    icon: Boxes,
+                },
+            ];
+        }
+
+        if (role === "manager") {
+            return [
+                {
+                    title: "Total Products",
+                    value:
+                        loadingValue ?? formatNumber(productStats.totalProducts),
+                    description: "Active products in your catalogue",
+                    icon: Package,
+                },
+                {
+                    title: "Low Stock Items",
+                    value:
+                        loadingValue ??
+                        formatNumber(productStats.lowStockProducts.length),
+                    description: "Products with 1–10 units remaining",
+                    icon: AlertTriangle,
+                },
+                {
+                    title: "Stock Movements",
+                    value:
+                        movementLoading
+                            ? "..."
+                            : formatNumber(last30DayMovementCount),
+                    description: "Recorded transactions in the last 30 days",
+                    icon: Activity,
+                },
+                {
+                    title: "Out of Stock",
+                    value:
+                        loadingValue ??
+                        formatNumber(productStats.outOfStockProducts.length),
+                    description: "Products with no available units",
+                    icon: PackageX,
+                },
+            ];
+        }
+
+        return [
+            {
+                title: "Available Products",
+                value:
+                    loadingValue ?? formatNumber(productStats.totalProducts),
+                description: "Active products in your catalogue",
+                icon: Package,
+            },
+            {
+                title: "Items Received",
+                value:
+                    movementLoading
+                        ? "..."
+                        : formatNumber(todayStats.received),
+                description: "Units received today",
+                icon: PackageCheck,
+            },
+            {
+                title: "Items Issued",
+                value:
+                    movementLoading
+                        ? "..."
+                        : formatNumber(todayStats.issued),
+                description: "Units issued today",
+                icon: PackageMinus,
+            },
+            {
+                title: "Low Stock Items",
+                value:
+                    loadingValue ??
+                    formatNumber(productStats.lowStockProducts.length),
+                description: "Products with 1–10 units remaining",
+                icon: AlertTriangle,
+            },
+        ];
+    }, [
+        role,
+        dashboardLoading,
+        movementLoading,
+        productStats,
+        todayStats,
+        last30DayMovementCount,
+    ]);
+
+    // ==========================================
+    // LOW STOCK PRODUCTS FOR DISPLAY
+    // ==========================================
+
+    const lowStockProducts = useMemo(() => {
+        return [...productStats.lowStockProducts]
+            .sort(
+                (a, b) =>
+                    Number(a.quantity || 0) - Number(b.quantity || 0)
+            )
+            .slice(0, 5);
+    }, [productStats.lowStockProducts]);
+
+    // ==========================================
+    // PAGE
+    // ==========================================
 
     return (
         <>
@@ -755,10 +1299,18 @@ function DashboardPage() {
                 </div>
             </Card>
 
+            {/* DATA ERROR */}
+
+            {dashboardError && (
+                <div className="mb-5 rounded-xl border border-red-500/20 bg-red-500/10 p-4 text-sm text-red-500">
+                    Unable to load product statistics: {dashboardError}
+                </div>
+            )}
+
             {/* STATISTICS */}
 
             <div className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-                {config.stats.map((item) => (
+                {stats.map((item) => (
                     <StatCard
                         key={item.title}
                         item={item}
@@ -794,18 +1346,30 @@ function DashboardPage() {
             {config.showChart && (
                 <div className="mb-6 grid grid-cols-1 gap-5 xl:grid-cols-3">
                     <div className="xl:col-span-2">
-                        <StockMovementChart />
+                        <StockMovementChart
+                            data={movementData}
+                            loading={movementLoading}
+                            error={movementError}
+                        />
                     </div>
 
-                    <LowStockSection />
+                    <LowStockSection
+                        products={lowStockProducts}
+                        loading={dashboardLoading}
+                        error={dashboardError}
+                    />
                 </div>
             )}
 
-            {/* STAFF DASHBOARD */}
+            {/* STAFF DASHBOARD LOW STOCK */}
 
             {!config.showChart && (
                 <div className="mb-6">
-                    <LowStockSection />
+                    <LowStockSection
+                        products={lowStockProducts}
+                        loading={dashboardLoading}
+                        error={dashboardError}
+                    />
                 </div>
             )}
 
@@ -844,15 +1408,14 @@ function DashboardPage() {
             {/* RECENT MOVEMENTS */}
 
             <div className="mb-6">
-                <RecentMovements title={config.movementTitle} />
+                <RecentMovements
+                    title={config.movementTitle}
+                    transactions={recentTransactions}
+                    products={products}
+                    loading={movementLoading}
+                    error={movementError}
+                />
             </div>
-
-            {/* DEMO DATA NOTICE */}
-
-            <p className="mt-4 text-[10px] muted-text">
-                Demonstration figures only. Connect these sections to your
-                Supabase inventory tables to display actual business data.
-            </p>
         </>
     );
 }

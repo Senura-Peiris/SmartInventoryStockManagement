@@ -1,38 +1,50 @@
+
 import { useState } from "react";
-import { Outlet } from "react-router-dom";
+import { Outlet, useOutletContext } from "react-router-dom";
 
 import Sidebar from "./Sidebar";
 import Topbar from "./Topbar";
 
 function AppLayout() {
-  const [sidebarOpen, setSidebarOpen] = useState(false);
+    const [sidebarOpen, setSidebarOpen] = useState(false);
 
-  return (
-    <div className="app-shell">
-      {sidebarOpen && (
-        <button
-          className="mobile-overlay"
-          onClick={() => setSidebarOpen(false)}
-          aria-label="Close navigation"
-        />
-      )}
+    // Receive authentication and business information
+    // from ProtectedRoute.
+    const outletContext = useOutletContext();
 
-      <Sidebar
-        open={sidebarOpen}
-        onClose={() => setSidebarOpen(false)}
-      />
+    return (
+        <div className="app-shell">
 
-      <div className="main-wrapper">
-        <Topbar
-          onMenuClick={() => setSidebarOpen(true)}
-        />
+            {sidebarOpen && (
+                <button
+                    className="mobile-overlay"
+                    onClick={() => setSidebarOpen(false)}
+                    aria-label="Close navigation"
+                />
+            )}
 
-        <main className="page-content">
-          <Outlet />
-        </main>
-      </div>
-    </div>
-  );
+            <Sidebar
+                open={sidebarOpen}
+                onClose={() => setSidebarOpen(false)}
+            />
+
+            <div className="main-wrapper">
+
+                <Topbar
+                    onMenuClick={() => setSidebarOpen(true)}
+                />
+
+                <main className="page-content">
+
+                    {/* Forward ProtectedRoute context to child pages */}
+                    <Outlet context={outletContext} />
+
+                </main>
+
+            </div>
+
+        </div>
+    );
 }
 
 export default AppLayout;
