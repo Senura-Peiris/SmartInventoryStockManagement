@@ -4,8 +4,20 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SUPABASE_ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY")!;
 const SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-const RESEND_API_KEY = Deno.env.get("RESEND_API_KEY");
-const EMAIL_FROM = Deno.env.get("EMAIL_FROM");
+const APP_BASE_URL =
+  Deno.env.get("APP_BASE_URL") ||
+  "https://nimble-cactus-ad07cb.netlify.app";
+
+const emailClient = createClient(
+  SUPABASE_URL,
+  SUPABASE_ANON_KEY,
+  {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+    },
+  },
+);
 
 const admin = createClient(SUPABASE_URL, SERVICE_ROLE_KEY, {
   auth: {
@@ -38,6 +50,22 @@ function json(data: unknown, status = 200) {
       "Content-Type": "application/json",
     },
   });
+}
+
+async function sendEmployeeRecoveryEmail(email: string) {
+  const { error } = await emailClient.auth.resetPasswordForEmail(
+    email,
+    {
+      redirectTo: `${APP_BASE_URL}/reset-password`,
+    },
+  );
+
+  if (error) {
+    throw new HttpError(
+      `Could not send employee activation email: ${error.message}`,
+      502,
+    );
+  }
 }
 
 async function getCaller(req: Request) {
@@ -315,43 +343,7 @@ async function recoverMissingEmployeeRegistrations() {
   return recovered;
 }
 
-// ------------------------------------------------------------
-// WELCOME CODE
-// ------------------------------------------------------------
 
-function randomCode() {
-  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  const bytes = new Uint8Array(10);
-
-  crypto.getRandomValues(bytes);
-
-  return Array.from(
-    bytes,
-    (byte) => alphabet[byte % alphabet.length],
-  ).join("");
-}
-
-async function hashCode(code: string) {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(code),
-  );
-
-  return Array.from(new Uint8Array(digest))
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("");
-}
-
-async function sendWelcomeEmail(
-  email: string,
-  code: string,
-) {
-  if (!RESEND_API_KEY || !EMAIL_FROM) {
-    throw new HttpError(
-      "Email service is not configured. Set RESEND_API_KEY and EMAIL_FROM.",
-      500,
-    );
-  }
 
   const response = await fetch(
     "https://api.resend.com/emails",
@@ -389,80 +381,6 @@ async function sendWelcomeEmail(
       502,
     );
   }
-}
-
-async function createAndSendInvitation(
-  registration: Record<string, any>,
-  adminUserId: string,
-) {
-  const code = randomCode();
-  const codeHash = await hashCode(code);
-
-  const now = new Date();
-  const expiresAt = new Date(
-    now.getTime() + 24 * 60 * 60 * 1000,
-  );
-
-  // Revoke previous active invitations.
-  const { error: revokeError } = await admin
-    .from("business_invitations")
-    .update({
-      revoked_at: now.toISOString(),
-    })
-    .eq("employee_registration_id", registration.id)
-    .is("redeemed_at", null)
-    .is("revoked_at", null);
-
-  if (revokeError) {
-    throw new HttpError(revokeError.message, 500);
-  }
-
-  const { data: invitation, error: insertError } = await admin
-    .from("business_invitations")
-    .insert({
-      business_id: registration.business_id,
-      email: registration.email,
-      role: registration.requested_role,
-      created_by: adminUserId,
-      expires_at: expiresAt.toISOString(),
-      employee_registration_id: registration.id,
-      code_hash: codeHash,
-      sent_at: null,
-      invitation_code: null,
-    })
-    .select("id")
-    .single();
-
-  if (insertError) {
-    throw new HttpError(insertError.message, 500);
-  }
-
-  try {
-    await sendWelcomeEmail(registration.email, code);
-
-    const { error: sentUpdateError } = await admin
-      .from("business_invitations")
-      .update({
-        sent_at: new Date().toISOString(),
-      })
-      .eq("id", invitation.id);
-
-    if (sentUpdateError) {
-      throw new HttpError(sentUpdateError.message, 500);
-    }
-  } catch (error) {
-    await admin
-      .from("business_invitations")
-      .update({
-        revoked_at: new Date().toISOString(),
-      })
-      .eq("id", invitation.id);
-
-    throw error;
-  }
-
-  // Never return the plaintext code to the browser.
-  return invitation;
 }
 
 // ------------------------------------------------------------
@@ -818,53 +736,57 @@ case "list-unassigned-registrations": {
       // --------------------------------------------------------
       // ADMIN: APPROVE AND SEND WELCOME CODE
       // --------------------------------------------------------
+case "approve-employee": {
+  const registrationId = String(body.registrationId || "");
 
-      case "approve-employee": {
-        const registrationId = String(body.registrationId || "");
+  if (!registrationId) {
+    throw new HttpError("Registration ID is required.");
+  }
 
-        if (!registrationId) {
-          throw new HttpError("Registration ID is required.");
-        }
+  const registration = await getRegistrationForAdmin(
+    registrationId,
+    user.id,
+  );
 
-        const registration = await getRegistrationForAdmin(
-          registrationId,
-          user.id,
-        );
+  if (registration.status !== "pending") {
+    throw new HttpError(
+      "Only pending registrations can be approved.",
+    );
+  }
 
-        if (registration.status !== "pending") {
-          throw new HttpError(
-            "Only pending registrations can be approved.",
-          );
-        }
+  const now = new Date().toISOString();
 
-        await createAndSendInvitation(registration, user.id);
+  const { data, error } = await admin
+    .from("employee_registrations")
+    .update({
+      status: "approved",
+      approved_by: user.id,
+      approved_at: now,
+      rejection_reason: null,
+      updated_at: now,
+    })
+    .eq("id", registrationId)
+    .eq("status", "pending")
+    .select("*")
+    .single();
 
-        const now = new Date().toISOString();
+  if (error) {
+    throw new HttpError(error.message, 500);
+  }
 
-        const { data, error } = await admin
-          .from("employee_registrations")
-          .update({
-            status: "approved",
-            approved_by: user.id,
-            approved_at: now,
-            rejection_reason: null,
-            updated_at: now,
-          })
-          .eq("id", registrationId)
-          .eq("status", "pending")
-          .select("*")
-          .single();
+  try {
+    await sendEmployeeRecoveryEmail(registration.email);
+  } catch (emailError) {
+    // Approval remains recorded. Admin can resend the email.
+    throw emailError;
+  }
 
-        if (error) {
-          throw new HttpError(error.message, 500);
-        }
-
-        return json({
-          success: true,
-          message: "Employee approved and Welcome Code emailed.",
-          registration: data,
-        });
-      }
+  return json({
+    success: true,
+    message: "Employee approved. Password setup email sent.",
+    registration: data,
+  });
+}
 
       // --------------------------------------------------------
       // ADMIN: REJECT EMPLOYEE
@@ -909,203 +831,161 @@ case "list-unassigned-registrations": {
       // --------------------------------------------------------
       // ADMIN: RESEND WELCOME CODE
       // --------------------------------------------------------
+case "resend-code": {
+  const registrationId = String(body.registrationId || "");
 
-      case "resend-code": {
-        const registrationId = String(body.registrationId || "");
+  if (!registrationId) {
+    throw new HttpError("Registration ID is required.");
+  }
 
-        if (!registrationId) {
-          throw new HttpError("Registration ID is required.");
-        }
+  const registration = await getRegistrationForAdmin(
+    registrationId,
+    user.id,
+  );
 
-        const registration = await getRegistrationForAdmin(
-          registrationId,
-          user.id,
-        );
+  if (registration.status !== "approved") {
+    throw new HttpError(
+      "Only approved employees can receive an activation email.",
+    );
+  }
 
-        if (registration.status !== "approved") {
-          throw new HttpError(
-            "Only approved employees can receive a replacement code.",
-          );
-        }
+  await sendEmployeeRecoveryEmail(registration.email);
 
-        await createAndSendInvitation(registration, user.id);
+  return json({
+    success: true,
+    message: "A new password setup email has been sent.",
+  });
+}
 
-        return json({
-          success: true,
-          message: "A new Welcome Code has been emailed.",
-        });
-      }
 
-      // --------------------------------------------------------
-      // EMPLOYEE: VERIFY WELCOME CODE
-      // --------------------------------------------------------
+      case "activate-after-recovery": {
+  if (!user.email_confirmed_at) {
+    throw new HttpError(
+      "Please verify your email before activating your account.",
+      403,
+    );
+  }
 
-      case "verify-code": {
-        if (!user.email_confirmed_at) {
-          throw new HttpError(
-            "Please verify your email before entering your Welcome Code.",
-          );
-        }
+  const { data: registration, error: registrationError } =
+    await admin
+      .from("employee_registrations")
+      .select("*")
+      .eq("user_id", user.id)
+      .maybeSingle();
 
-        const code = String(body.code || "")
-          .trim()
-          .toUpperCase();
+  if (registrationError) {
+    throw new HttpError(registrationError.message, 500);
+  }
 
-        if (!code) {
-          throw new HttpError("Welcome Code is required.");
-        }
+  if (!registration) {
+    throw new HttpError(
+      "Employee registration not found.",
+      404,
+    );
+  }
 
-        const { data: registration, error: registrationError } =
-          await admin
-            .from("employee_registrations")
-            .select("*")
-            .eq("user_id", user.id)
-            .maybeSingle();
+  if (
+    String(registration.email).toLowerCase() !==
+    String(user.email || "").toLowerCase()
+  ) {
+    throw new HttpError(
+      "Your account email does not match your employee registration.",
+      403,
+    );
+  }
 
-        if (registrationError) {
-          throw new HttpError(registrationError.message, 500);
-        }
+  if (registration.status !== "approved") {
+    throw new HttpError(
+      "Your employee registration has not been approved.",
+      403,
+    );
+  }
 
-        if (!registration) {
-          throw new HttpError("Employee registration not found.");
-        }
+  if (!registration.business_id) {
+    throw new HttpError(
+      "Your registration has not been assigned to a business.",
+      403,
+    );
+  }
 
-        if (registration.status !== "approved") {
-          throw new HttpError(
-            "Your registration has not been approved.",
-          );
-        }
+  if (
+    !["manager", "inventory_staff"].includes(
+      registration.requested_role,
+    )
+  ) {
+    throw new HttpError("Invalid employee role.", 403);
+  }
 
-        if (!registration.business_id) {
-          throw new HttpError(
-            "Your registration has not been assigned to a business.",
-          );
-        }
+  const { data: existingMember, error: memberLookupError } =
+    await admin
+      .from("business_members")
+      .select("id, role")
+      .eq("business_id", registration.business_id)
+      .eq("user_id", user.id)
+      .maybeSingle();
 
-        if (
-          registration.email.toLowerCase() !==
-          String(user.email || "").toLowerCase()
-        ) {
-          throw new HttpError(
-            "The signed-in email does not match the registered email.",
-            403,
-          );
-        }
+  if (memberLookupError) {
+    throw new HttpError(memberLookupError.message, 500);
+  }
 
-        const { data: invitation, error: invitationError } =
-          await admin
-            .from("business_invitations")
-            .select("*")
-            .eq("employee_registration_id", registration.id)
-            .eq("email", user.email)
-            .is("redeemed_at", null)
-            .is("revoked_at", null)
-            .order("created_at", { ascending: false })
-            .limit(1)
-            .maybeSingle();
+  if (existingMember) {
+    if (existingMember.role !== registration.requested_role) {
+      throw new HttpError(
+        "Your existing business membership has a different role.",
+        403,
+      );
+    }
+  } else {
+    const { error: memberInsertError } = await admin
+      .from("business_members")
+      .insert({
+        business_id: registration.business_id,
+        user_id: user.id,
+        role: registration.requested_role,
+      });
 
-        if (invitationError) {
-          throw new HttpError(invitationError.message, 500);
-        }
+    if (memberInsertError) {
+      throw new HttpError(memberInsertError.message, 500);
+    }
+  }
 
-        if (!invitation) {
-          throw new HttpError(
-            "No active Welcome Code was found. Ask your Admin to resend it.",
-          );
-        }
+  const now = new Date().toISOString();
 
-        if (new Date(invitation.expires_at).getTime() < Date.now()) {
-          throw new HttpError(
-            "Your Welcome Code has expired. Ask your Admin to resend it.",
-          );
-        }
+  const { error: profileError } = await admin
+    .from("profiles")
+    .upsert({
+      id: user.id,
+      full_name: registration.full_name,
+      role: registration.requested_role,
+      status: "verified",
+    });
 
-        if (!invitation.code_hash) {
-          throw new HttpError(
-            "This invitation does not have a valid code. Ask your Admin to resend it.",
-          );
-        }
+  if (profileError) {
+    throw new HttpError(profileError.message, 500);
+  }
 
-        const submittedHash = await hashCode(code);
+  const { error: registrationUpdateError } = await admin
+    .from("employee_registrations")
+    .update({
+      status: "verified",
+      verified_at: now,
+      updated_at: now,
+    })
+    .eq("id", registration.id)
+    .eq("status", "approved");
 
-        if (submittedHash !== invitation.code_hash) {
-          throw new HttpError(
-            "Incorrect Welcome Code. Please check and try again.",
-          );
-        }
+  if (registrationUpdateError) {
+    throw new HttpError(
+      registrationUpdateError.message,
+      500,
+    );
+  }
 
-        const { data: existingMember, error: memberLookupError } =
-          await admin
-            .from("business_members")
-            .select("id")
-            .eq("business_id", registration.business_id)
-            .eq("user_id", user.id)
-            .maybeSingle();
-
-        if (memberLookupError) {
-          throw new HttpError(memberLookupError.message, 500);
-        }
-
-        if (!existingMember) {
-          const { error: memberInsertError } = await admin
-            .from("business_members")
-            .insert({
-              business_id: registration.business_id,
-              user_id: user.id,
-              role: registration.requested_role,
-            });
-
-          if (memberInsertError) {
-            throw new HttpError(memberInsertError.message, 500);
-          }
-        }
-
-        const now = new Date().toISOString();
-
-        const { error: profileError } = await admin
-          .from("profiles")
-          .upsert({
-            id: user.id,
-            full_name: registration.full_name,
-            role: registration.requested_role,
-            status: "verified",
-          });
-
-        if (profileError) {
-          throw new HttpError(profileError.message, 500);
-        }
-
-        const { error: registrationUpdateError } = await admin
-          .from("employee_registrations")
-          .update({
-            status: "verified",
-            verified_at: now,
-            updated_at: now,
-          })
-          .eq("id", registration.id);
-
-        if (registrationUpdateError) {
-          throw new HttpError(registrationUpdateError.message, 500);
-        }
-
-        const { error: invitationUpdateError } = await admin
-          .from("business_invitations")
-          .update({
-            redeemed_at: now,
-            redeemed_by: user.id,
-          })
-          .eq("id", invitation.id)
-          .is("redeemed_at", null);
-
-        if (invitationUpdateError) {
-          throw new HttpError(invitationUpdateError.message, 500);
-        }
-
-        return json({
-          success: true,
-          message: "Your account has been verified and added to the business.",
-        });
-      }
+  return json({
+    success: true,
+    message: "Employee account activated successfully.",
+  });
+}
 
       // --------------------------------------------------------
       // ADMIN: LIST EMPLOYEES FOR SELECTED BUSINESS

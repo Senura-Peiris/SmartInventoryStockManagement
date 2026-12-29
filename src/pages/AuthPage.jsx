@@ -61,7 +61,6 @@ export default function AuthPage({ role = "admin", mode = "login" }) {
     const [email, setEmail] = useState("");
     const [password, setPassword] = useState("");
     const [confirmPassword, setConfirmPassword] = useState("");
-    const [welcomeCode, setWelcomeCode] = useState("");
 
     const [showPassword, setShowPassword] = useState(false);
     const [showConfirmPassword, setShowConfirmPassword] = useState(false);
@@ -175,15 +174,10 @@ export default function AuthPage({ role = "admin", mode = "login" }) {
             return;
         }
         if (registration.status === "approved") {
-            setVerificationStep(true);
-
-            showMessage(
-                welcomeCode.trim()
-                    ? "Your registration is approved. Verify your Welcome Code to continue."
-                    : "Your registration is approved. Enter the Welcome Code provided by your Admin.",
+            await signOutAndShow(
+                "Your registration has been approved. Please open the password setup email sent by your Admin to activate your account.",
                 "success"
             );
-
             return;
         }
 

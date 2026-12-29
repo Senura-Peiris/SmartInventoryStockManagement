@@ -313,20 +313,6 @@ export default function UsersPage() {
     // -----------------------------------------------------
 
     const loadEmployees = useCallback(async (isRefresh = false) => {
-
-        const {
-            data: { user },
-            error: authError,
-        } = await supabase.auth.getUser();
-
-        console.log("CURRENT LOGGED-IN USER:", user?.id);
-        console.log("AUTH ERROR:", authError);
-
-        const unassignedResult = await invokeWorkflow(
-            "list-unassigned-registrations"
-        );
-
-        console.log("EDGE FUNCTION RESPONSE:", unassignedResult);
         if (!isAdmin) {
             setLoading(false);
             return;
@@ -339,13 +325,29 @@ export default function UsersPage() {
         }
 
         try {
+            // Check the authenticated Supabase user.
+            const {
+                data: { user },
+                error: authError,
+            } = await supabase.auth.getUser();
+
+            if (authError) {
+                throw authError;
+            }
+
+            if (!user) {
+                throw new Error("You must be logged in to manage employees.");
+            }
+
+            console.log("CURRENT LOGGED-IN USER:", user.id);
+
             // 1. Load unassigned employee registrations.
             const unassignedResult = await invokeWorkflow(
                 "list-unassigned-registrations"
             );
 
             console.log(
-                "Unassigned registrations response:",
+                "UNASSIGNED REGISTRATIONS RESPONSE:",
                 unassignedResult
             );
 
@@ -366,7 +368,7 @@ export default function UsersPage() {
                 );
 
                 console.log(
-                    "Business employees response:",
+                    "BUSINESS EMPLOYEES RESPONSE:",
                     businessResult
                 );
 
@@ -380,7 +382,7 @@ export default function UsersPage() {
                 );
             }
 
-            // 3. Remove duplicate registrations.
+            // 3. Combine and remove duplicates.
             const combined = [
                 ...businessEmployees,
                 ...unassigned,
@@ -388,15 +390,25 @@ export default function UsersPage() {
 
             const uniqueEmployees = Array.from(
                 new Map(
-                    combined.map(employee => [employee.id, employee])
+                    combined.map((employee) => [
+                        employee.id,
+                        employee,
+                    ])
                 ).values()
             );
 
             setUnassignedEmployees(unassigned);
             setEmployees(uniqueEmployees);
 
-            console.log("Final employee list:", uniqueEmployees);
-            console.log("Unassigned employee list:", unassigned);
+            console.log(
+                "FINAL EMPLOYEE LIST:",
+                uniqueEmployees
+            );
+
+            console.log(
+                "UNASSIGNED EMPLOYEE LIST:",
+                unassigned
+            );
 
         } catch (error) {
             console.error("Load employees error:", error);
