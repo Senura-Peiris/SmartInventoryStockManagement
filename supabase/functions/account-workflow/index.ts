@@ -99,22 +99,26 @@ async function requireAdminOfBusiness(
 // A verified Admin profile can view the global unassigned queue.
 // Claiming and approving still require business membership.
 async function requireAdminAccount(userId: string) {
-  const { data, error } = await admin
-    .from("profiles")
-    .select("id, role, status")
-    .eq("id", userId)
-    .maybeSingle();
+    const { data, error } = await admin
+        .from("profiles")
+        .select("id, role, status")
+        .eq("id", userId)
+        .maybeSingle();
 
-  if (error) {
-    throw new HttpError(error.message, 500);
-  }
+    if (error) {
+        throw new HttpError(error.message, 500);
+    }
 
-  if (!data || data.role !== "admin" || data.status !== "verified") {
-    throw new HttpError(
-      "Only verified administrators can view employee registrations.",
-      403,
-    );
-  }
+    if (
+        !data ||
+        data.role !== "admin" ||
+        data.status !== "verified"
+    ) {
+        throw new HttpError(
+            "Only verified administrators can view employee registrations.",
+            403,
+        );
+    }
 }
 
 async function getRegistrationForAdmin(
@@ -707,29 +711,62 @@ Deno.serve(async (req: Request) => {
       // ADMIN: RECOVER AND LIST UNASSIGNED REGISTRATIONS
       // --------------------------------------------------------
 
-      case "list-unassigned-registrations": {
-        await requireAdminAccount(user.id);
+case "list-unassigned-registrations": {
+    await requireAdminAccount(user.id);
 
-        const recoveredCount =
-          await recoverMissingEmployeeRegistrations();
+    let recoveredCount = 0;
+    let recoveryError = null;
 
-        const { data, error } = await admin
-          .from("employee_registrations")
-          .select("*")
-          .is("business_id", null)
-          .in("status", ["pending", "approved", "verified", "rejected"])
-          .order("created_at", { ascending: false });
+    // Recovery should never prevent existing registrations
+    // from appearing in the Admin dashboard.
+    try {
+        recoveredCount =
+            await recoverMissingEmployeeRegistrations();
+    } catch (error) {
+        recoveryError =
+            error instanceof Error
+                ? error.message
+                : String(error);
 
-        if (error) {
-          throw new HttpError(error.message, 500);
-        }
+        console.error(
+            "Registration recovery failed:",
+            recoveryError
+        );
+    }
 
-        return json({
-          success: true,
-          registrations: data || [],
-          recoveredCount,
-        });
-      }
+    // Retrieve existing unassigned registrations.
+    const { data, error, count } = await admin
+        .from("employee_registrations")
+        .select("*", { count: "exact" })
+        .is("business_id", null)
+        .order("created_at", { ascending: false });
+
+    if (error) {
+        console.error(
+            "Employee registration retrieval failed:",
+            error
+        );
+
+        throw new HttpError(
+            `Could not retrieve registrations: ${error.message}`,
+            500
+        );
+    }
+
+    console.log("Admin ID:", user.id);
+    console.log("Registrations found:", count);
+    console.log("Registrations:", data);
+
+    return json({
+        success: true,
+        registrations: data ?? [],
+        recoveredCount,
+        recoveryError,
+        totalCount: count ?? 0,
+    });
+}
+
+
 
       // --------------------------------------------------------
       // ADMIN: CLAIM EMPLOYEE

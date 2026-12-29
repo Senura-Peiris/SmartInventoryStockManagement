@@ -227,19 +227,40 @@ export default function UsersPage() {
     // EDGE FUNCTION REQUEST
     // -----------------------------------------------------
 
+
     const invokeWorkflow = useCallback(async (action, payload = {}) => {
-        const {
-            data,
-            error,
-        } = await supabase.functions.invoke(FUNCTION_NAME, {
-            body: {
-                action,
-                ...payload,
-            },
-        });
+        const { data, error } = await supabase.functions.invoke(
+            FUNCTION_NAME,
+            {
+                body: {
+                    action,
+                    ...payload,
+                },
+            }
+        );
 
         if (error) {
-            throw new Error(getErrorMessage(error));
+            let serverMessage = error.message;
+
+            if (error.context instanceof Response) {
+                try {
+                    const responseBody = await error.context.clone().json();
+
+                    serverMessage =
+                        responseBody.message ||
+                        responseBody.error ||
+                        serverMessage;
+
+                    console.error(
+                        "Edge Function server response:",
+                        responseBody
+                    );
+                } catch {
+                    serverMessage = await error.context.clone().text();
+                }
+            }
+
+            throw new Error(serverMessage);
         }
 
         if (!data) {
@@ -256,6 +277,7 @@ export default function UsersPage() {
 
         return data;
     }, []);
+
 
     // -----------------------------------------------------
     // NORMALIZE EMPLOYEE DATA
@@ -289,7 +311,22 @@ export default function UsersPage() {
     // -----------------------------------------------------
     // LOAD EMPLOYEES
     // -----------------------------------------------------
+
     const loadEmployees = useCallback(async (isRefresh = false) => {
+
+        const {
+            data: { user },
+            error: authError,
+        } = await supabase.auth.getUser();
+
+        console.log("CURRENT LOGGED-IN USER:", user?.id);
+        console.log("AUTH ERROR:", authError);
+
+        const unassignedResult = await invokeWorkflow(
+            "list-unassigned-registrations"
+        );
+
+        console.log("EDGE FUNCTION RESPONSE:", unassignedResult);
         if (!isAdmin) {
             setLoading(false);
             return;
@@ -302,16 +339,24 @@ export default function UsersPage() {
         }
 
         try {
-            // Always retrieve unassigned registrations.
+            // 1. Load unassigned employee registrations.
             const unassignedResult = await invokeWorkflow(
                 "list-unassigned-registrations"
             );
 
-            const unassigned = Array.isArray(unassignedResult.registrations)
-                ? unassignedResult.registrations
-                : [];
+            console.log(
+                "Unassigned registrations response:",
+                unassignedResult
+            );
 
-            // Retrieve assigned employees only when a business is selected.
+            const rawUnassigned =
+                unassignedResult.registrations ??
+                unassignedResult.employees ??
+                [];
+
+            const unassigned = normalizeEmployees(rawUnassigned);
+
+            // 2. Load employees belonging to the selected business.
             let businessEmployees = [];
 
             if (businessId) {
@@ -320,13 +365,22 @@ export default function UsersPage() {
                     { businessId }
                 );
 
-                businessEmployees = Array.isArray(businessResult.employees)
-                    ? businessResult.employees
-                    : [];
+                console.log(
+                    "Business employees response:",
+                    businessResult
+                );
+
+                const rawBusinessEmployees =
+                    businessResult.employees ??
+                    businessResult.registrations ??
+                    [];
+
+                businessEmployees = normalizeEmployees(
+                    rawBusinessEmployees
+                );
             }
 
-            setUnassignedEmployees(unassigned);
-
+            // 3. Remove duplicate registrations.
             const combined = [
                 ...businessEmployees,
                 ...unassigned,
@@ -338,16 +392,31 @@ export default function UsersPage() {
                 ).values()
             );
 
+            setUnassignedEmployees(unassigned);
             setEmployees(uniqueEmployees);
+
+            console.log("Final employee list:", uniqueEmployees);
+            console.log("Unassigned employee list:", unassigned);
 
         } catch (error) {
             console.error("Load employees error:", error);
-            notify("error", getErrorMessage(error));
+
+            notify(
+                "error",
+                getErrorMessage(error)
+            );
         } finally {
             setLoading(false);
             setRefreshing(false);
         }
-    }, [isAdmin, businessId, invokeWorkflow, notify]);
+    }, [
+        isAdmin,
+        businessId,
+        invokeWorkflow,
+        normalizeEmployees,
+        notify,
+    ]);
+
 
     useEffect(() => {
         loadEmployees();
