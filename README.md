@@ -2,7 +2,7 @@
 
 **An Intelligent, Role-Based Inventory Management Platform for Electronic Devices**
 
-## Overview
+## Overview  = link : https://nimble-cactus-ad07cb.netlify.app/
 
 Smart Inventory & Stock Management System is a modern, web-based application designed to simplify and improve inventory operations for businesses that manage electronic devices and related products. The platform provides a centralized environment for managing products, monitoring stock levels, organizing suppliers, tracking inventory movements, and maintaining visibility over business inventory activities.
 
