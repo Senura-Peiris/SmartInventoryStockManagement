@@ -1,7 +1,5 @@
-
 import React, { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-
 import {
     Warehouse,
     Mail,
@@ -17,1187 +15,898 @@ import {
     CheckCircle2,
     LoaderCircle,
     KeyRound,
-    Users,
     BriefcaseBusiness,
-    Ticket,
+    Copy,
 } from "lucide-react";
-
 import { supabase } from "../lib/supabase";
 
-// ==========================================
-// ROLE CONFIGURATION
-// ==========================================
+const FUNCTION_NAME = "account-workflow";
 
 const ROLE_CONFIG = {
     admin: {
-        label: "Admin / Shop Owner",
-        description: "Create your business and manage your inventory.",
-        icon: ShieldCheck,
+        title: "Administrator",
+        description: "Manage your business and inventory workspace.",
         registerPath: "/admin/register",
         loginPath: "/admin/login",
+        dashboardPath: "/dashboard",
     },
-
     inventory_staff: {
-        label: "Inventory Staff",
-        description: "Join your company's inventory team.",
-        icon: Users,
+        title: "Inventory Staff",
+        description: "Register and wait for a business administrator to assign you.",
         registerPath: "/staff/register",
         loginPath: "/staff/login",
+        dashboardPath: "/dashboard",
     },
-
     manager: {
-        label: "Manager",
-        description: "Access your company's management workspace.",
-        icon: BriefcaseBusiness,
+        title: "Manager",
+        description: "Register and wait for a business administrator to assign you.",
         registerPath: "/manager/register",
         loginPath: "/manager/login",
+        dashboardPath: "/dashboard",
     },
 };
 
-const VALID_ROLES = [
-    "admin",
-    "inventory_staff",
-    "manager",
-];
+const VALID_ROLES = ["admin", "inventory_staff", "manager"];
 
-// ==========================================
-// AUTH PAGE
-// ==========================================
-
-export default function AuthPage({
-    role = "admin",
-    mode = "login",
-}) {
+export default function AuthPage({ role = "admin", mode = "login" }) {
     const navigate = useNavigate();
 
+    const activeRole = VALID_ROLES.includes(role) ? role : "admin";
+    const config = ROLE_CONFIG[activeRole];
+    const isAdmin = activeRole === "admin";
     const isRegister = mode === "register";
-    const isAdmin = role === "admin";
 
-    const config = ROLE_CONFIG[role] || ROLE_CONFIG.admin;
-    const RoleIcon = config.icon;
-
-    // FORM STATES
     const [fullName, setFullName] = useState("");
     const [companyName, setCompanyName] = useState("");
     const [email, setEmail] = useState("");
     const [password, setPassword] = useState("");
     const [confirmPassword, setConfirmPassword] = useState("");
-
-    // Invitation code is only entered during registration.
-    const [invitationCode, setInvitationCode] = useState("");
+    const [welcomeCode, setWelcomeCode] = useState("");
 
     const [showPassword, setShowPassword] = useState(false);
-    const [showConfirmPassword, setShowConfirmPassword] =
-        useState(false);
-
+    const [showConfirmPassword, setShowConfirmPassword] = useState(false);
     const [loading, setLoading] = useState(false);
     const [forgotLoading, setForgotLoading] = useState(false);
 
     const [message, setMessage] = useState("");
     const [messageType, setMessageType] = useState("error");
 
-    // ==========================================
-    // MESSAGE HANDLER
-    // ==========================================
+    const [verificationStep, setVerificationStep] = useState(false);
+    const [businessRegistrationId, setBusinessRegistrationId] = useState("");
 
     const showMessage = (text, type = "error") => {
         setMessage(text);
         setMessageType(type);
     };
 
-    const validateEmail = (value) =>
-        /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+    const clearMessage = () => setMessage("");
 
-    // ==========================================
-    // GET EXISTING BUSINESS MEMBERSHIP
-    // ==========================================
-
-    const getMembership = async (userId) => {
-        const { data, error } = await supabase
-            .from("business_members")
-            .select("id, business_id, user_id, role")
-            .eq("user_id", userId)
-            .maybeSingle();
+    const callWorkflow = async (action, payload = {}) => {
+        const { data, error } = await supabase.functions.invoke(FUNCTION_NAME, {
+            body: { action, ...payload },
+        });
 
         if (error) {
-            throw error;
+            let details = error.message || "The request failed.";
+
+            try {
+                const response = error.context;
+                if (response && typeof response.json === "function") {
+                    const body = await response.json();
+                    details = body.error || body.message || details;
+                }
+            } catch {
+                // Keep the original error message.
+            }
+
+            throw new Error(details);
+        }
+
+        if (!data?.success) {
+            throw new Error(data?.error || "The request could not be completed.");
         }
 
         return data;
     };
 
-    // ==========================================
-    // REDEEM INVITATION
-    // ==========================================
+    const finishLogin = () => {
+        navigate(config.dashboardPath, { replace: true });
+    };
 
-    const redeemInvitation = async (code) => {
-        if (!code || !code.trim()) {
-            throw new Error(
-                "Your invitation could not be found. Please contact your administrator."
+    const signOutAndShow = async (text, type = "info") => {
+        await supabase.auth.signOut();
+        showMessage(text, type);
+    };
+
+    const checkEmployeeLogin = async (user) => {
+        const metadata = user.user_metadata || {};
+
+        // Ensure an employee registration exists. This is idempotent.
+        await callWorkflow("register-employee", {
+            fullName:
+                metadata.full_name ||
+                metadata.fullName ||
+                fullName.trim(),
+            requestedRole: activeRole,
+        });
+
+        const statusResult = await callWorkflow("get-employee-status");
+        const registration = statusResult.registration;
+
+        if (!registration) {
+            await signOutAndShow(
+                "Your employee registration could not be found. Please contact your administrator."
             );
+            return;
         }
 
-        const { error } = await supabase.rpc(
-            "redeem_business_invitation",
-            {
-                p_invitation_code: code.trim(),
+        if (registration.requested_role !== activeRole) {
+            await signOutAndShow(
+                `This account is registered as ${registration.requested_role === "manager"
+                    ? "Manager"
+                    : "Inventory Staff"
+                }. Please use the correct portal.`
+            );
+            return;
+        }
+
+        if (registration.status === "rejected") {
+            await signOutAndShow(
+                registration.rejection_reason
+                    ? `Your registration was rejected: ${registration.rejection_reason}`
+                    : "Your registration was rejected. Please contact your administrator."
+            );
+            return;
+        }
+
+        if (registration.status === "pending" && !registration.business_id) {
+            await signOutAndShow(
+                "Your registration has been received. It is waiting for an Admin to claim and assign it to a business.",
+                "info"
+            );
+            return;
+        }
+
+        if (registration.status === "pending" && registration.business_id) {
+            await signOutAndShow(
+                "An Admin has claimed your registration. Your account is waiting for approval.",
+                "info"
+            );
+            return;
+        }
+        if (registration.status === "approved") {
+            setVerificationStep(true);
+
+            showMessage(
+                welcomeCode.trim()
+                    ? "Your registration is approved. Verify your Welcome Code to continue."
+                    : "Your registration is approved. Enter the Welcome Code provided by your Admin.",
+                "success"
+            );
+
+            return;
+        }
+
+        if (registration.status === "verified") {
+            const membershipResult = await callWorkflow("get-my-membership");
+            const memberships = membershipResult.memberships || [];
+
+            const correctMembership = memberships.some(
+                (item) =>
+                    item.role === activeRole &&
+                    item.business_id === registration.business_id
+            );
+
+            if (!correctMembership) {
+                await signOutAndShow(
+                    "Your account verification is incomplete. Please contact your administrator."
+                );
+                return;
             }
+
+            finishLogin();
+            return;
+        }
+
+        await signOutAndShow(
+            "Your registration is not ready for login. Please contact your administrator."
+        );
+    };
+
+    const checkAdminLogin = async (user) => {
+        const metadata = user.user_metadata || {};
+
+        const membershipResult = await callWorkflow("get-my-membership");
+        const memberships = membershipResult.memberships || [];
+
+        const adminMemberships = memberships.filter(
+            (item) => item.role === "admin"
         );
 
-        if (error) {
-            throw new Error(
-                error.message || "Unable to verify your invitation."
-            );
+        if (adminMemberships.length > 0) {
+            finishLogin();
+            return;
         }
+
+        const company =
+            metadata.company_name ||
+            metadata.companyName ||
+            companyName.trim();
+
+        const name =
+            metadata.full_name ||
+            metadata.fullName ||
+            fullName.trim();
+
+        if (!company || !name) {
+            showMessage(
+                "Your administrator profile is incomplete. Please contact support or complete your business registration."
+            );
+            return;
+        }
+
+        const result = await callWorkflow("register-business", {
+            companyName: company,
+            fullName: name,
+        });
+
+        if (result.businessRegistrationId) {
+            setBusinessRegistrationId(result.businessRegistrationId);
+            showMessage(
+                "Your business has been registered successfully. Save your Business Registration ID.",
+                "success"
+            );
+            return;
+        }
+
+        finishLogin();
     };
 
-    // ==========================================
-    // COMPLETE PENDING INVITATION
-    // ==========================================
+    const handleRegister = async (event) => {
+        event.preventDefault();
+        clearMessage();
 
-    /*
-       When email verification is enabled, a Staff or Manager
-       may not receive a session immediately after registration.
-
-       Their invitation code is temporarily stored in Supabase
-       user metadata during registration.
-
-       On their first successful login:
-       1. Check whether membership already exists.
-       2. If not, retrieve the saved invitation code.
-       3. Redeem the invitation automatically.
-       4. Clear the temporary invitation metadata.
-
-       The user does not need to enter the code again.
-    */
-
-    const completePendingInvitation = async (user) => {
-        if (!user?.id) {
-            throw new Error("Unable to identify your account.");
-        }
-
-        // Check if the membership was already created.
-        let membership = await getMembership(user.id);
-
-        if (membership) {
-            return membership;
-        }
-
-        // No membership: check temporary registration metadata.
-        const savedCode =
-            user.user_metadata?.invitation_code;
-
-        if (!savedCode) {
-            throw new Error(
-                "Your account is not connected to a business. Please contact your administrator."
-            );
-        }
-
-        // Redeem the original registration invitation.
-        await redeemInvitation(savedCode);
-
-        // Confirm membership was created.
-        membership = await getMembership(user.id);
-
-        if (!membership) {
-            throw new Error(
-                "Your invitation was accepted, but your business membership could not be loaded. Please try again."
-            );
-        }
-
-        // Clear the temporary code from user metadata.
-        // Membership remains in business_members permanently.
-        const { error: updateError } =
-            await supabase.auth.updateUser({
-                data: {
-                    invitation_code: null,
-                },
-            });
-
-        if (updateError) {
-            console.warn(
-                "Invitation metadata cleanup failed:",
-                updateError.message
-            );
-        }
-
-        return membership;
-    };
-
-    // ==========================================
-    // REGISTER ACCOUNT
-    // ==========================================
-
-    const handleRegister = async (e) => {
-        e.preventDefault();
-
-        setMessage("");
-
-        if (!VALID_ROLES.includes(role)) {
-            return showMessage("Invalid registration portal.");
-        }
-
-        if (!fullName.trim()) {
-            return showMessage("Please enter your full name.");
+        if (!fullName.trim() || !email.trim() || !password) {
+            showMessage("Please complete all required fields.");
+            return;
         }
 
         if (isAdmin && !companyName.trim()) {
-            return showMessage("Please enter your company name.");
+            showMessage("Please enter your business name.");
+            return;
         }
 
-        // Invitation code required only during Staff/Manager registration.
-        if (!isAdmin && !invitationCode.trim()) {
-            return showMessage(
-                "Please enter the invitation code provided by your administrator."
-            );
-        }
-
-        if (!validateEmail(email.trim())) {
-            return showMessage(
-                "Please enter a valid email address."
-            );
-        }
-
-        if (password.length < 8) {
-            return showMessage(
-                "Password must contain at least 8 characters."
-            );
+        if (password.length < 6) {
+            showMessage("Your password must contain at least 6 characters.");
+            return;
         }
 
         if (password !== confirmPassword) {
-            return showMessage("Your passwords do not match.");
+            showMessage("Passwords do not match.");
+            return;
         }
 
+        setLoading(true);
+
         try {
-            setLoading(true);
-
-            const registrationMetadata = {
-                full_name: fullName.trim(),
-                company_name: isAdmin
-                    ? companyName.trim()
-                    : "",
-            };
-
-            /*
-               Store the invitation temporarily for Staff/Manager.
-               It will be redeemed automatically after verification
-               if Supabase does not create an immediate session.
-            */
-
-            if (!isAdmin) {
-                registrationMetadata.invitation_code =
-                    invitationCode.trim();
-            }
+            const redirectUrl = `${window.location.origin}${config.loginPath}`;
 
             const { data, error } = await supabase.auth.signUp({
                 email: email.trim().toLowerCase(),
                 password,
-
                 options: {
-                    emailRedirectTo:
-                        `${window.location.origin}${config.loginPath}`,
-
-                    data: registrationMetadata,
+                    emailRedirectTo: redirectUrl,
+                    data: {
+                        full_name: fullName.trim(),
+                        company_name: isAdmin ? companyName.trim() : "",
+                        requested_role: activeRole,
+                        role: activeRole,
+                    },
                 },
             });
 
-            if (error) {
-                throw error;
-            }
+            if (error) throw error;
 
-            if (!data.user) {
-                throw new Error(
-                    "Unable to create your account."
-                );
-            }
-
-            // ======================================
-            // EMAIL VERIFICATION REQUIRED
-            // ======================================
-
-            if (!data.session) {
+            if (data.user && !data.session) {
                 showMessage(
-                    isAdmin
-                        ? "Your registration was submitted successfully. Please verify your email before signing in. Your business administrator membership must be created by the Supabase registration trigger."
-                        : "Your registration was submitted successfully. Please verify your email. Your invitation will be processed automatically when you sign in for the first time. You will not need to enter the invitation code again.",
+                    "Your account has been created. Please verify your email using the confirmation link, then sign in.",
                     "success"
                 );
-
-                setPassword("");
-                setConfirmPassword("");
-                setInvitationCode("");
-
                 return;
             }
 
-            // ======================================
-            // ADMIN REGISTRATION
-            // ======================================
+            if (data.session && data.user) {
+                if (isAdmin) {
+                    const result = await callWorkflow("register-business", {
+                        companyName: companyName.trim(),
+                        fullName: fullName.trim(),
+                    });
 
-            if (isAdmin) {
-                const membership = await getMembership(
-                    data.user.id
-                );
-
-                if (
-                    !membership ||
-                    membership.role !== "admin"
-                ) {
-                    await supabase.auth.signOut();
-
-                    throw new Error(
-                        "Your account was created, but administrator membership was not created. Please check your Supabase registration trigger."
+                    setBusinessRegistrationId(
+                        result.businessRegistrationId || ""
                     );
+
+                    showMessage(
+                        "Your business registration is complete.",
+                        "success"
+                    );
+                } else {
+                    await callWorkflow("register-employee", {
+                        fullName: fullName.trim(),
+                        requestedRole: activeRole,
+                    });
+
+                    showMessage(
+                        "Your registration has been submitted. Please wait for an Admin to claim and approve it.",
+                        "success"
+                    );
+
+                    await supabase.auth.signOut();
                 }
             }
-
-            // ======================================
-            // STAFF / MANAGER REGISTRATION
-            // ======================================
-
-            else {
-                // Redeem invitation immediately if a session exists.
-                const membership = await completePendingInvitation(
-                    data.user
-                );
-
-                if (membership.role !== role) {
-                    await supabase.auth.signOut();
-
-                    throw new Error(
-                        "Your invitation role does not match this registration portal."
-                    );
-                }
-            }
-
-            showMessage(
-                "Your account has been created successfully!",
-                "success"
-            );
-
-            navigate("/dashboard", {
-                replace: true,
-            });
-
         } catch (error) {
-            console.error("Registration error:", error);
-
-            showMessage(
-                error.message || "Registration failed."
-            );
-
+            showMessage(error.message || "Registration failed.");
         } finally {
             setLoading(false);
         }
     };
 
-    // ==========================================
-    // LOGIN ACCOUNT
-    // ==========================================
+    const handleLogin = async (event) => {
+        event.preventDefault();
+        clearMessage();
 
-    const handleLogin = async (e) => {
-        e.preventDefault();
-
-        setMessage("");
-
-        if (!VALID_ROLES.includes(role)) {
-            return showMessage("Invalid login portal.");
+        // Login must never require full name or Business Registration ID.
+        if (!email.trim() || !password) {
+            showMessage("Please enter your email address and password.");
+            return;
         }
 
-        if (!validateEmail(email.trim())) {
-            return showMessage(
-                "Please enter a valid email address."
-            );
-        }
-
-        if (!password) {
-            return showMessage("Please enter your password.");
-        }
+        setLoading(true);
 
         try {
-            setLoading(true);
-
-            // Normal email and password authentication.
-            const { data, error } =
-                await supabase.auth.signInWithPassword({
-                    email: email.trim().toLowerCase(),
-                    password,
-                });
-
-            if (error) {
-                throw error;
-            }
-
-            if (!data.session) {
-                throw new Error(
-                    "Unable to create a login session."
-                );
-            }
-
-            // ======================================
-            // LOAD MEMBERSHIP
-            // ======================================
-
-            let membership;
-
-            if (isAdmin) {
-                membership = await getMembership(
-                    data.user.id
-                );
-            } else {
-                /*
-                   This function automatically handles the first login
-                   after email verification if an invitation is pending.
-
-                   On subsequent logins, the existing membership is
-                   found and no invitation is redeemed again.
-                */
-
-                membership = await completePendingInvitation(
-                    data.user
-                );
-            }
-
-            // ======================================
-            // VALIDATE MEMBERSHIP
-            // ======================================
-
-            if (!membership) {
-                await supabase.auth.signOut();
-
-                throw new Error(
-                    "Your account is not connected to a business. Please contact your administrator."
-                );
-            }
-
-            if (membership.role !== role) {
-                await supabase.auth.signOut();
-
-                throw new Error(
-                    `This account belongs to the ${membership.role.replaceAll(
-                        "_",
-                        " "
-                    )} portal. Please use the correct login page.`
-                );
-            }
-
-            // ======================================
-            // SUCCESS
-            // ======================================
-
-            navigate("/dashboard", {
-                replace: true,
+            const { data, error } = await supabase.auth.signInWithPassword({
+                email: email.trim().toLowerCase(),
+                password,
             });
 
+            if (error) throw error;
+
+            if (!data.user?.email_confirmed_at) {
+                await supabase.auth.signOut();
+                showMessage("Please verify your email address before signing in.");
+                return;
+            }
+
+            if (isAdmin) {
+                await checkAdminLogin(data.user);
+            } else {
+                await checkEmployeeLogin(data.user);
+            }
         } catch (error) {
-            console.error("Login error:", error);
-
-            showMessage(
-                error.message || "Login failed."
-            );
-
+            showMessage(error.message || "Unable to sign in.");
         } finally {
             setLoading(false);
         }
     };
 
-    // ==========================================
-    // FORGOT PASSWORD
-    // ==========================================
+    const handleVerifyWelcomeCode = async (event) => {
+        event.preventDefault();
+        clearMessage();
+
+        if (!welcomeCode.trim()) {
+            showMessage("Please enter the Welcome Code sent to your email.");
+            return;
+        }
+
+        setLoading(true);
+
+        try {
+            await callWorkflow("verify-code", {
+                code: welcomeCode.trim().toUpperCase(),
+            });
+
+            const result = await callWorkflow("get-my-membership");
+            const memberships = result.memberships || [];
+
+            const validMembership = memberships.some(
+                (item) => item.role === activeRole
+            );
+
+            if (!validMembership) {
+                throw new Error(
+                    "The code was accepted, but your business membership could not be confirmed. Please contact your administrator."
+                );
+            }
+
+            showMessage("Your account has been verified.", "success");
+            finishLogin();
+        } catch (error) {
+            showMessage(error.message || "Welcome Code verification failed.");
+        } finally {
+            setLoading(false);
+        }
+    };
 
     const handleForgotPassword = async () => {
-        setMessage("");
+        clearMessage();
 
-        if (!validateEmail(email.trim())) {
-            return showMessage(
-                "Enter your registered email address first."
-            );
+        if (!email.trim()) {
+            showMessage("Enter your email address first.");
+            return;
         }
 
+        setForgotLoading(true);
+
         try {
-            setForgotLoading(true);
+            const { error } = await supabase.auth.resetPasswordForEmail(
+                email.trim().toLowerCase(),
+                {
+                    redirectTo: `${window.location.origin}/reset-password`,
+                }
+            );
 
-            const { error } =
-                await supabase.auth.resetPasswordForEmail(
-                    email.trim().toLowerCase(),
-                    {
-                        redirectTo:
-                            `${window.location.origin}/reset-password`,
-                    }
-                );
-
-            if (error) {
-                throw error;
-            }
+            if (error) throw error;
 
             showMessage(
-                "If an account exists for that email, a password reset link will be sent.",
+                "Password reset instructions have been sent to your email.",
                 "success"
             );
-
         } catch (error) {
-            console.error("Password reset error:", error);
-
-            showMessage(
-                error.message || "Unable to send reset email."
-            );
-
+            showMessage(error.message || "Could not send password reset email.");
         } finally {
             setForgotLoading(false);
         }
     };
 
-    // ==========================================
-    // INPUT STYLING
-    // ==========================================
-
     const inputClass =
-        "w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] py-3.5 pl-11 pr-12 text-sm text-[var(--text)] outline-none transition placeholder:text-[var(--muted)] focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15";
+        "w-full rounded-xl border border-slate-700 bg-slate-800/90 px-4 py-3 text-white outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20";
 
-    // ==========================================
-    // INVALID ROLE
-    // ==========================================
-
-    if (!VALID_ROLES.includes(role)) {
-        return (
-            <div className="flex min-h-screen items-center justify-center bg-[var(--bg)] p-6">
-                <div className="text-center">
-                    <h2 className="text-xl font-bold">
-                        Invalid account portal
-                    </h2>
-
-                    <Link
-                        to="/"
-                        className="mt-4 inline-block text-blue-600"
-                    >
-                        Return Home
-                    </Link>
-                </div>
-            </div>
-        );
-    }
-
-    // ==========================================
-    // MAIN UI
-    // ==========================================
+    const labelClass = "mb-2 block text-sm font-semibold text-slate-200";
 
     return (
-        <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
-
+        <div className="min-h-screen bg-[#080f1c] text-white">
             <div className="grid min-h-screen lg:grid-cols-2">
-
-                {/* LEFT BRANDING SECTION */}
-
-                <section className="relative hidden overflow-hidden bg-slate-950 p-12 text-white lg:flex lg:flex-col lg:justify-between">
-
-                    <div className="absolute inset-0">
-                        <img
-                            src="https://images.unsplash.com/photo-1586528116311-ad8dd3c8310d?auto=format&fit=crop&w=1400&q=85"
-                            alt="Inventory warehouse"
-                            className="h-full w-full object-cover opacity-30"
-                        />
-
-                        <div className="absolute inset-0 bg-gradient-to-br from-blue-950/95 via-slate-950/90 to-indigo-950/90" />
-                    </div>
-
-                    <div className="relative z-10 flex items-center gap-3">
-
-                        <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-blue-600">
-                            <Warehouse size={27} />
+                {/* Branding section */}
+                <section className="relative hidden overflow-hidden bg-gradient-to-br from-[#17264d] via-[#0c1530] to-[#10102b] p-10 lg:flex lg:flex-col lg:justify-between">
+                    <div className="flex items-center gap-4">
+                        <div className="rounded-2xl bg-blue-600 p-3">
+                            <Warehouse size={32} />
                         </div>
-
                         <div>
-                            <h1 className="text-xl font-bold">
-                                Smart Inventory
-                            </h1>
-
-                            <p className="text-xs tracking-widest text-blue-300">
+                            <h1 className="text-xl font-bold">Smart Inventory</h1>
+                            <p className="text-sm tracking-wider text-blue-300">
                                 STOCK MANAGEMENT SYSTEM
                             </p>
                         </div>
-
                     </div>
 
-                    <div className="relative z-10 max-w-xl">
-
-                        <div className="mb-6 flex h-16 w-16 items-center justify-center rounded-2xl border border-blue-400/30 bg-blue-500/15 text-blue-300">
-                            <Boxes size={34} />
+                    <div className="max-w-xl">
+                        <div className="mb-10 inline-flex rounded-2xl border border-blue-400/30 bg-blue-500/10 p-5 text-blue-300">
+                            <Boxes size={42} />
                         </div>
 
-                        <h2 className="text-5xl font-bold leading-tight">
+                        <h2 className="text-5xl font-extrabold leading-tight">
                             Manage Your Inventory.
-
-                            <span className="mt-2 block text-blue-400">
+                            <span className="mt-3 block text-blue-400">
                                 Make Smarter Decisions.
                             </span>
                         </h2>
 
-                        <p className="mt-6 max-w-lg leading-8 text-slate-300">
-                            Organize products, monitor stock movements,
-                            manage suppliers and understand your inventory
-                            performance through one centralized platform.
+                        <p className="mt-8 text-lg leading-9 text-slate-300">
+                            Organize products, monitor stock movements, manage suppliers
+                            and understand your inventory performance through one
+                            centralized platform.
                         </p>
 
-                        <div className="mt-9 space-y-5">
-
+                        <div className="mt-10 space-y-5 text-slate-200">
                             {[
                                 "Centralized product management",
                                 "Real-time stock monitoring",
                                 "Inventory analytics and reporting",
-                                "AI-powered inventory insights",
                             ].map((item) => (
-                                <div
-                                    key={item}
-                                    className="flex items-center gap-3"
-                                >
-                                    <CheckCircle2
-                                        size={19}
-                                        className="text-blue-400"
-                                    />
-
-                                    <span className="text-sm text-slate-200">
-                                        {item}
-                                    </span>
+                                <div key={item} className="flex items-center gap-3">
+                                    <CheckCircle2 className="text-blue-400" size={21} />
+                                    {item}
                                 </div>
                             ))}
-
                         </div>
                     </div>
 
-                    <div className="relative z-10 flex items-center gap-2 text-xs text-slate-400">
-                        <ShieldCheck size={17} />
-
-                        Secure account authentication powered by Supabase
-                    </div>
-
+                    <p className="text-sm text-slate-500">
+                        Smart Inventory Stock Management System
+                    </p>
                 </section>
 
-                {/* RIGHT FORM SECTION */}
-
-                <section className="flex items-center justify-center px-5 py-12 sm:px-10">
-
-                    <div className="w-full max-w-md">
-
-                        {/* MOBILE LOGO */}
-
-                        <div className="mb-8 flex items-center gap-3 lg:hidden">
-
-                            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-blue-600 text-white">
-                                <Warehouse size={24} />
+                {/* Authentication section */}
+                <section className="flex items-center justify-center px-5 py-10 sm:px-10">
+                    <div className="w-full max-w-xl">
+                        <div className="mb-7 rounded-2xl border border-slate-700 bg-slate-800/60 p-4">
+                            <div className="flex items-center gap-4">
+                                <div className="rounded-xl bg-blue-500/10 p-3 text-blue-400">
+                                    {isAdmin ? (
+                                        <ShieldCheck size={27} />
+                                    ) : (
+                                        <BriefcaseBusiness size={27} />
+                                    )}
+                                </div>
+                                <div>
+                                    <p className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+                                        Selected Account Portal
+                                    </p>
+                                    <h2 className="font-bold">{config.title}</h2>
+                                    <p className="text-sm text-slate-300">
+                                        {config.description}
+                                    </p>
+                                </div>
                             </div>
-
-                            <div>
-                                <h1 className="font-bold">
-                                    Smart Inventory
-                                </h1>
-
-                                <p className="text-[10px] tracking-widest text-[var(--muted)]">
-                                    STOCK MANAGEMENT SYSTEM
-                                </p>
-                            </div>
-
                         </div>
 
-                        {/* ROLE IDENTIFICATION */}
+                        <div className="mb-7">
+                            <span className="inline-block rounded-full bg-blue-500/10 px-3 py-2 text-xs font-bold uppercase tracking-wide text-blue-400">
+                                {isRegister ? "Create your account" : "Welcome back"}
+                            </span>
 
-                        <div className="mb-6 flex items-center gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
+                            <h1 className="mt-4 text-3xl font-extrabold sm:text-4xl">
+                                {verificationStep
+                                    ? "Verify your business account"
+                                    : isRegister
+                                        ? "Create an account"
+                                        : "Sign in to your account"}
+                            </h1>
 
-                            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-blue-600/10 text-blue-600">
-                                <RoleIcon size={25} />
-                            </div>
-
-                            <div>
-                                <p className="text-xs font-semibold uppercase tracking-wider text-[var(--muted)]">
-                                    Selected account portal
-                                </p>
-
-                                <h3 className="font-bold">
-                                    {config.label}
-                                </h3>
-
-                                <p className="mt-0.5 text-xs text-[var(--muted)]">
-                                    {config.description}
-                                </p>
-                            </div>
-
-                        </div>
-
-                        {/* PAGE HEADING */}
-
-                        <div className="mb-8">
-
-                            <div className="mb-3 inline-flex rounded-full bg-blue-600/10 px-3 py-1.5 text-xs font-bold uppercase tracking-wider text-blue-600">
-                                {isRegister
-                                    ? "Create Account"
-                                    : "Welcome Back"}
-                            </div>
-
-                            <h2 className="text-3xl font-bold">
-                                {isRegister
-                                    ? "Create your account"
-                                    : "Sign in to your account"}
-                            </h2>
-
-                            <p className="mt-3 text-sm leading-6 text-[var(--muted)]">
-                                {isRegister
-                                    ? isAdmin
-                                        ? "Register your administrator account and create your business."
-                                        : "Register using the one-time invitation provided by your business administrator."
-                                    : "Enter your account details to access your inventory workspace."}
+                            <p className="mt-3 text-slate-300">
+                                {verificationStep
+                                    ? "Enter the Welcome Code provided by your business administrator."
+                                    : isRegister
+                                        ? "Enter your details to create your account."
+                                        : "Enter your account details to access your inventory workspace."}
                             </p>
-
                         </div>
-
-                        {/* MESSAGE */}
 
                         {message && (
                             <div
-                                role="alert"
                                 className={`mb-6 flex items-start gap-3 rounded-xl border p-4 text-sm ${messageType === "success"
-                                        ? "border-green-500/30 bg-green-500/10 text-green-700 dark:text-green-400"
-                                        : "border-red-500/30 bg-red-500/10 text-red-600 dark:text-red-400"
+                                    ? "border-green-500/30 bg-green-500/10 text-green-300"
+                                    : messageType === "info"
+                                        ? "border-blue-500/30 bg-blue-500/10 text-blue-200"
+                                        : "border-red-500/30 bg-red-500/10 text-red-300"
                                     }`}
                             >
-
                                 {messageType === "success" ? (
-                                    <CheckCircle2
-                                        size={19}
-                                        className="mt-0.5 shrink-0"
-                                    />
+                                    <CheckCircle2 className="mt-0.5 shrink-0" size={20} />
                                 ) : (
-                                    <AlertCircle
-                                        size={19}
-                                        className="mt-0.5 shrink-0"
-                                    />
+                                    <AlertCircle className="mt-0.5 shrink-0" size={20} />
                                 )}
-
                                 <span>{message}</span>
-
                             </div>
                         )}
 
-                        {/* AUTH FORM */}
-
-                        <form
-                            onSubmit={
-                                isRegister
-                                    ? handleRegister
-                                    : handleLogin
-                            }
-                            className="space-y-5"
-                        >
-
-                            {/* FULL NAME */}
-
-                            {isRegister && (
-                                <div>
-
-                                    <label
-                                        htmlFor="fullName"
-                                        className="mb-2 block text-sm font-semibold"
-                                    >
-                                        Full Name
-                                    </label>
-
-                                    <div className="relative">
-
-                                        <User
-                                            size={18}
-                                            className="absolute left-4 top-1/2 -translate-y-1/2 text-[var(--muted)]"
-                                        />
-
-                                        <input
-                                            id="fullName"
-                                            name="fullName"
-                                            type="text"
-                                            value={fullName}
-                                            onChange={(e) =>
-                                                setFullName(e.target.value)
-                                            }
-                                            placeholder="Enter your full name"
-                                            className={inputClass}
-                                            autoComplete="name"
-                                            required
-                                        />
-
-                                    </div>
-
-                                </div>
-                            )}
-
-                            {/* COMPANY NAME - ADMIN ONLY */}
-
-                            {isRegister && isAdmin && (
-                                <div>
-
-                                    <label
-                                        htmlFor="companyName"
-                                        className="mb-2 block text-sm font-semibold"
-                                    >
-                                        Company Name
-                                    </label>
-
-                                    <div className="relative">
-
-                                        <Building2
-                                            size={18}
-                                            className="absolute left-4 top-1/2 -translate-y-1/2 text-[var(--muted)]"
-                                        />
-
-                                        <input
-                                            id="companyName"
-                                            name="companyName"
-                                            type="text"
-                                            value={companyName}
-                                            onChange={(e) =>
-                                                setCompanyName(e.target.value)
-                                            }
-                                            placeholder="Enter your company name"
-                                            className={inputClass}
-                                            autoComplete="organization"
-                                            required
-                                        />
-
-                                    </div>
-
-                                </div>
-                            )}
-
-                            {/* INVITATION CODE */}
-                            {/* REGISTRATION ONLY - STAFF AND MANAGER */}
-
-                            {isRegister && !isAdmin && (
-                                <div>
-
-                                    <label
-                                        htmlFor="invitationCode"
-                                        className="mb-2 block text-sm font-semibold"
-                                    >
-                                        Business Invitation Code
-                                    </label>
-
-                                    <div className="relative">
-
-                                        <Ticket
-                                            size={18}
-                                            className="absolute left-4 top-1/2 -translate-y-1/2 text-[var(--muted)]"
-                                        />
-
-                                        <input
-                                            id="invitationCode"
-                                            name="invitationCode"
-                                            type="text"
-                                            value={invitationCode}
-                                            onChange={(e) =>
-                                                setInvitationCode(
-                                                    e.target.value.toUpperCase()
-                                                )
-                                            }
-                                            placeholder="Enter your invitation code"
-                                            className={inputClass}
-                                            autoComplete="off"
-                                            required
-                                        />
-
-                                    </div>
-
-                                    <p className="mt-2 text-xs text-[var(--muted)]">
-                                        This code is required only for your first registration. You will not need it again when logging in.
-                                    </p>
-
-                                </div>
-                            )}
-
-                            {/* EMAIL */}
-
-                            <div>
-
-                                <label
-                                    htmlFor="email"
-                                    className="mb-2 block text-sm font-semibold"
-                                >
-                                    Email Address
-                                </label>
-
-                                <div className="relative">
-
-                                    <Mail
-                                        size={18}
-                                        className="absolute left-4 top-1/2 -translate-y-1/2 text-[var(--muted)]"
-                                    />
-
-                                    <input
-                                        id="email"
-                                        name="email"
-                                        type="email"
-                                        value={email}
-                                        onChange={(e) =>
-                                            setEmail(e.target.value)
-                                        }
-                                        placeholder="name@example.com"
-                                        className={inputClass}
-                                        autoComplete="email"
-                                        required
-                                    />
-
-                                </div>
-
-                            </div>
-
-                            {/* PASSWORD */}
-
-                            <div>
-
-                                <label
-                                    htmlFor="password"
-                                    className="mb-2 block text-sm font-semibold"
-                                >
-                                    Password
-                                </label>
-
-                                <div className="relative">
-
-                                    <Lock
-                                        size={18}
-                                        className="absolute left-4 top-1/2 -translate-y-1/2 text-[var(--muted)]"
-                                    />
-
-                                    <input
-                                        id="password"
-                                        name="password"
-                                        type={
-                                            showPassword
-                                                ? "text"
-                                                : "password"
-                                        }
-                                        value={password}
-                                        onChange={(e) =>
-                                            setPassword(e.target.value)
-                                        }
-                                        placeholder="Enter your password"
-                                        className={inputClass}
-                                        autoComplete={
-                                            isRegister
-                                                ? "new-password"
-                                                : "current-password"
-                                        }
-                                        minLength={8}
-                                        required
-                                    />
-
+                        {businessRegistrationId && (
+                            <div className="mb-6 rounded-xl border border-green-500/30 bg-green-500/10 p-4">
+                                <p className="mb-2 text-sm font-semibold text-green-300">
+                                    Your Business Registration ID
+                                </p>
+                                <div className="flex items-center justify-between gap-3">
+                                    <code className="break-all text-white">
+                                        {businessRegistrationId}
+                                    </code>
                                     <button
                                         type="button"
                                         onClick={() =>
-                                            setShowPassword(!showPassword)
+                                            navigator.clipboard.writeText(businessRegistrationId)
                                         }
-                                        aria-label={
-                                            showPassword
-                                                ? "Hide password"
-                                                : "Show password"
-                                        }
-                                        className="absolute right-4 top-1/2 -translate-y-1/2 text-[var(--muted)] hover:text-blue-600"
+                                        className="rounded-lg bg-green-500/20 p-2 text-green-300 hover:bg-green-500/30"
+                                        title="Copy Business Registration ID"
                                     >
-                                        {showPassword ? (
-                                            <EyeOff size={19} />
-                                        ) : (
-                                            <Eye size={19} />
-                                        )}
+                                        <Copy size={18} />
                                     </button>
-
                                 </div>
-
-                                {isRegister && (
-                                    <p className="mt-2 text-xs text-[var(--muted)]">
-                                        Use at least 8 characters.
-                                    </p>
-                                )}
-
-                            </div>
-
-                            {/* CONFIRM PASSWORD */}
-
-                            {isRegister && (
-                                <div>
-
-                                    <label
-                                        htmlFor="confirmPassword"
-                                        className="mb-2 block text-sm font-semibold"
-                                    >
-                                        Confirm Password
-                                    </label>
-
-                                    <div className="relative">
-
-                                        <KeyRound
-                                            size={18}
-                                            className="absolute left-4 top-1/2 -translate-y-1/2 text-[var(--muted)]"
-                                        />
-
-                                        <input
-                                            id="confirmPassword"
-                                            name="confirmPassword"
-                                            type={
-                                                showConfirmPassword
-                                                    ? "text"
-                                                    : "password"
-                                            }
-                                            value={confirmPassword}
-                                            onChange={(e) =>
-                                                setConfirmPassword(
-                                                    e.target.value
-                                                )
-                                            }
-                                            placeholder="Confirm your password"
-                                            className={inputClass}
-                                            autoComplete="new-password"
-                                            minLength={8}
-                                            required
-                                        />
-
-                                        <button
-                                            type="button"
-                                            onClick={() =>
-                                                setShowConfirmPassword(
-                                                    !showConfirmPassword
-                                                )
-                                            }
-                                            aria-label={
-                                                showConfirmPassword
-                                                    ? "Hide confirm password"
-                                                    : "Show confirm password"
-                                            }
-                                            className="absolute right-4 top-1/2 -translate-y-1/2 text-[var(--muted)] hover:text-blue-600"
-                                        >
-                                            {showConfirmPassword ? (
-                                                <EyeOff size={19} />
-                                            ) : (
-                                                <Eye size={19} />
-                                            )}
-                                        </button>
-
-                                    </div>
-
-                                </div>
-                            )}
-
-                            {/* FORGOT PASSWORD */}
-
-                            {!isRegister && (
-                                <div className="flex justify-end">
-
-                                    <button
-                                        type="button"
-                                        onClick={handleForgotPassword}
-                                        disabled={forgotLoading}
-                                        className="text-sm font-semibold text-blue-600 hover:text-blue-700 disabled:opacity-50"
-                                    >
-                                        {forgotLoading
-                                            ? "Sending reset link..."
-                                            : "Forgot password?"}
-                                    </button>
-
-                                </div>
-                            )}
-
-                            {/* SUBMIT BUTTON */}
-
-                            <button
-                                type="submit"
-                                disabled={loading}
-                                className="flex w-full items-center justify-center gap-3 rounded-xl bg-blue-600 py-4 font-bold text-white shadow-lg shadow-blue-600/20 transition hover:-translate-y-0.5 hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
-                            >
-
-                                {loading ? (
-                                    <>
-                                        <LoaderCircle
-                                            size={19}
-                                            className="animate-spin"
-                                        />
-
-                                        Please wait...
-                                    </>
-                                ) : (
-                                    <>
-                                        {isRegister
-                                            ? "Create Account"
-                                            : "Sign In"}
-
-                                        <ArrowRight size={19} />
-                                    </>
-                                )}
-
-                            </button>
-
-                        </form>
-
-                        {/* SWITCH AUTH MODE */}
-
-                        {isAdmin && (
-                            <div className="mt-8 text-center text-sm text-[var(--muted)]">
-                                {isRegister
-                                    ? "Already have a business account?"
-                                    : "New shop owner?"}{" "}
-
-                                <Link
-                                    to={
-                                        isRegister
-                                            ? "/admin/login"
-                                            : "/admin/register"
-                                    }
-                                    className="font-bold text-blue-600 hover:underline"
+                                <button
+                                    type="button"
+                                    onClick={finishLogin}
+                                    className="mt-4 w-full rounded-xl bg-blue-600 px-4 py-3 font-semibold hover:bg-blue-500"
                                 >
-                                    {isRegister
-                                        ? "Sign In"
-                                        : "Create Business Account"}
-                                </Link>
+                                    Continue to Dashboard <ArrowRight className="ml-2 inline" size={18} />
+                                </button>
                             </div>
                         )}
 
-                        {/* OTHER PORTALS */}
-
-                        <div className="mt-6 rounded-xl border border-[var(--border)] p-4">
-
-                            <p className="mb-3 text-center text-xs font-semibold uppercase tracking-wider text-[var(--muted)]">
-                                Other account portals
-                            </p>
-
-                            <div className="flex flex-wrap justify-center gap-2">
-
-                                {Object.entries(ROLE_CONFIG)
-                                    .filter(([key]) => key !== role)
-                                    .map(([key, item]) => (
-                                        <Link
-                                            key={key}
-                                            to={item.loginPath}
-                                            className="rounded-lg border border-[var(--border)] px-3 py-2 text-xs font-semibold transition hover:border-blue-500 hover:text-blue-600"
-                                        >
-                                            {item.label} Login
-                                        </Link>
-                                    ))}
-
-                            </div>
-
-                        </div>
-
-                        {/* BACK HOME */}
-
-                        <div className="mt-8 border-t border-[var(--border)] pt-6 text-center">
-
-                            <Link
-                                to="/"
-                                className="text-sm font-medium text-[var(--muted)] transition hover:text-blue-600"
+                        {!businessRegistrationId && (
+                            <form
+                                onSubmit={
+                                    verificationStep
+                                        ? handleVerifyWelcomeCode
+                                        : isRegister
+                                            ? handleRegister
+                                            : handleLogin
+                                }
+                                className="space-y-5"
                             >
-                                ← Back to Home
-                            </Link>
+                                {verificationStep ? (
+                                    <>
+                                        <div>
+                                            <label className={labelClass}>Welcome Code</label>
+                                            <div className="relative">
+                                                <KeyRound
+                                                    className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400"
+                                                    size={20}
+                                                />
+                                                <input
+                                                    className={`${inputClass} pl-12 uppercase tracking-widest`}
+                                                    value={welcomeCode}
+                                                    onChange={(e) =>
+                                                        setWelcomeCode(e.target.value.toUpperCase())
+                                                    }
+                                                    placeholder="Enter your Welcome Code"
+                                                    autoComplete="one-time-code"
+                                                    required
+                                                />
+                                            </div>
+                                            <p className="mt-2 text-xs text-slate-400">
+                                                This is the one-time code emailed to you after Admin approval.
+                                            </p>
+                                        </div>
 
-                        </div>
+                                        <button
+                                            type="submit"
+                                            disabled={loading}
+                                            className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-4 font-semibold shadow-lg shadow-blue-900/20 transition hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-60"
+                                        >
+                                            {loading ? (
+                                                <LoaderCircle className="animate-spin" size={20} />
+                                            ) : (
+                                                <>
+                                                    Verify & Continue <ArrowRight size={20} />
+                                                </>
+                                            )}
+                                        </button>
 
+                                        <button
+                                            type="button"
+                                            onClick={async () => {
+                                                await supabase.auth.signOut();
+                                                setVerificationStep(false);
+                                                setWelcomeCode("");
+                                                showMessage("You have been signed out.", "info");
+                                            }}
+                                            className="w-full text-sm text-slate-400 hover:text-white"
+                                        >
+                                            Cancel and sign out
+                                        </button>
+                                    </>
+                                ) : (
+                                    <>
+                                        {isRegister && (
+                                            <>
+                                                <div>
+                                                    <label className={labelClass}>Full Name</label>
+                                                    <div className="relative">
+                                                        <User
+                                                            className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400"
+                                                            size={20}
+                                                        />
+                                                        <input
+                                                            className={`${inputClass} pl-12`}
+                                                            value={fullName}
+                                                            onChange={(e) => setFullName(e.target.value)}
+                                                            placeholder="Enter your full name"
+                                                            autoComplete="name"
+                                                            required
+                                                        />
+                                                    </div>
+                                                </div>
+
+                                                {isAdmin && (
+                                                    <div>
+                                                        <label className={labelClass}>Business Name</label>
+                                                        <div className="relative">
+                                                            <Building2
+                                                                className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400"
+                                                                size={20}
+                                                            />
+                                                            <input
+                                                                className={`${inputClass} pl-12`}
+                                                                value={companyName}
+                                                                onChange={(e) =>
+                                                                    setCompanyName(e.target.value)
+                                                                }
+                                                                placeholder="Enter your business name"
+                                                                required
+                                                            />
+                                                        </div>
+                                                    </div>
+                                                )}
+                                            </>
+                                        )}
+
+                                        <div>
+                                            <label className={labelClass}>Email Address</label>
+                                            <div className="relative">
+                                                <Mail
+                                                    className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400"
+                                                    size={20}
+                                                />
+                                                <input
+                                                    type="email"
+                                                    className={`${inputClass} pl-12`}
+                                                    value={email}
+                                                    onChange={(e) => setEmail(e.target.value)}
+                                                    placeholder="Enter your email address"
+                                                    autoComplete="email"
+                                                    required
+                                                />
+                                            </div>
+                                        </div>
+
+                                        <div>
+                                            <label className={labelClass}>Password</label>
+                                            <div className="relative">
+                                                <Lock
+                                                    className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400"
+                                                    size={20}
+                                                />
+                                                <input
+                                                    type={showPassword ? "text" : "password"}
+                                                    className={`${inputClass} px-12`}
+                                                    value={password}
+                                                    onChange={(e) => setPassword(e.target.value)}
+                                                    placeholder="Enter your password"
+                                                    autoComplete={
+                                                        isRegister ? "new-password" : "current-password"
+                                                    }
+                                                    required
+                                                />
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setShowPassword((value) => !value)}
+                                                    className="absolute right-4 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+                                                >
+                                                    {showPassword ? <EyeOff size={20} /> : <Eye size={20} />}
+                                                </button>
+                                            </div>
+                                        </div>
+
+                                        {isRegister && (
+                                            <div>
+                                                <label className={labelClass}>Confirm Password</label>
+                                                <div className="relative">
+                                                    <Lock
+                                                        className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400"
+                                                        size={20}
+                                                    />
+                                                    <input
+                                                        type={showConfirmPassword ? "text" : "password"}
+                                                        className={`${inputClass} px-12`}
+                                                        value={confirmPassword}
+                                                        onChange={(e) =>
+                                                            setConfirmPassword(e.target.value)
+                                                        }
+                                                        placeholder="Confirm your password"
+                                                        autoComplete="new-password"
+                                                        required
+                                                    />
+                                                    <button
+                                                        type="button"
+                                                        onClick={() =>
+                                                            setShowConfirmPassword((value) => !value)
+                                                        }
+                                                        className="absolute right-4 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+                                                    >
+                                                        {showConfirmPassword ? (
+                                                            <EyeOff size={20} />
+                                                        ) : (
+                                                            <Eye size={20} />
+                                                        )}
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        )}
+                                        {!isRegister && (
+                                            <>
+                                                {/* Welcome Code - Manager and Staff only */}
+                                                {!isAdmin && (
+                                                    <div>
+                                                        <label className={labelClass}>
+                                                            Welcome Code / Invitation ID
+                                                            <span className="ml-2 text-xs font-normal text-blue-400">
+                                                                First login
+                                                            </span>
+                                                        </label>
+
+                                                        <div className="relative">
+                                                            <KeyRound
+                                                                className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400"
+                                                                size={20}
+                                                            />
+
+                                                            <input
+                                                                type="text"
+                                                                value={welcomeCode}
+                                                                onChange={(e) =>
+                                                                    setWelcomeCode(e.target.value.toUpperCase())
+                                                                }
+                                                                placeholder="Enter Welcome Code provided by Admin"
+                                                                className={`${inputClass} pl-12 uppercase tracking-widest`}
+                                                                autoComplete="one-time-code"
+                                                            />
+                                                        </div>
+
+                                                        <p className="mt-2 text-xs text-slate-400">
+                                                            Enter the code provided by your business administrator
+                                                            after your registration is approved.
+                                                        </p>
+                                                    </div>
+                                                )}
+
+                                                <div className="flex justify-end">
+                                                    <button
+                                                        type="button"
+                                                        onClick={handleForgotPassword}
+                                                        disabled={forgotLoading}
+                                                        className="text-sm font-medium text-blue-400 hover:text-blue-300"
+                                                    >
+                                                        {forgotLoading ? "Sending..." : "Forgot password?"}
+                                                    </button>
+                                                </div>
+                                            </>
+                                        )}
+
+                                        <button
+                                            type="submit"
+                                            disabled={loading}
+                                            className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-4 font-semibold shadow-lg shadow-blue-900/20 transition hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-60"
+                                        >
+                                            {loading ? (
+                                                <LoaderCircle className="animate-spin" size={20} />
+                                            ) : (
+                                                <>
+                                                    {isRegister ? "Create Account" : "Sign In"}
+                                                    <ArrowRight size={20} />
+                                                </>
+                                            )}
+                                        </button>
+                                    </>
+                                )}
+                            </form>
+                        )}
+
+                        {!verificationStep && !businessRegistrationId && (
+                            <>
+                                <p className="mt-7 text-center text-sm text-slate-400">
+                                    {isRegister
+                                        ? "Already have an account?"
+                                        : "Don't have an account yet?"}{" "}
+                                    <Link
+                                        to={isRegister ? config.loginPath : config.registerPath}
+                                        className="font-semibold text-blue-400 hover:text-blue-300"
+                                    >
+                                        {isRegister ? "Sign In" : "Create Account"}
+                                    </Link>
+                                </p>
+
+                                <div className="mt-7 border-t border-slate-800 pt-5">
+                                    <p className="mb-3 text-center text-xs uppercase tracking-wider text-slate-500">
+                                        Other account portals
+                                    </p>
+                                    <div className="flex flex-wrap justify-center gap-3 text-sm">
+                                        {Object.entries(ROLE_CONFIG)
+                                            .filter(([key]) => key !== activeRole)
+                                            .map(([key, item]) => (
+                                                <Link
+                                                    key={key}
+                                                    to={isRegister ? item.registerPath : item.loginPath}
+                                                    className="text-slate-400 transition hover:text-blue-400"
+                                                >
+                                                    {item.title}
+                                                </Link>
+                                            ))}
+                                    </div>
+                                </div>
+                            </>
+                        )}
                     </div>
-
                 </section>
-
             </div>
-
         </div>
     );
 }

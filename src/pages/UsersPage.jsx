@@ -1,5 +1,10 @@
-
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, {
+    useCallback,
+    useEffect,
+    useMemo,
+    useRef,
+    useState,
+} from "react";
 import { useOutletContext } from "react-router-dom";
 import {
     Users,
@@ -12,20 +17,16 @@ import {
     ShieldCheck,
     BriefcaseBusiness,
     Mail,
-    MoreVertical,
     Check,
     X,
-    Copy,
     Eye,
     Trash2,
     Send,
     AlertCircle,
     LoaderCircle,
     Filter,
-    KeyRound,
     UserCheck,
     UserRound,
-    Building2,
 } from "lucide-react";
 
 import { supabase } from "../lib/supabase";
@@ -62,18 +63,24 @@ const ROLE_LABELS = {
 };
 
 function getInitials(name = "") {
-    return name
-        .trim()
-        .split(/\s+/)
-        .slice(0, 2)
-        .map((part) => part[0]?.toUpperCase() || "")
-        .join("") || "U";
+    return (
+        name
+            .trim()
+            .split(/\s+/)
+            .slice(0, 2)
+            .map((part) => part[0]?.toUpperCase() || "")
+            .join("") || "U"
+    );
 }
 
 function formatDate(value) {
     if (!value) return "—";
 
-    return new Date(value).toLocaleDateString("en-US", {
+    const date = new Date(value);
+
+    if (Number.isNaN(date.getTime())) return "—";
+
+    return date.toLocaleDateString("en-US", {
         year: "numeric",
         month: "short",
         day: "numeric",
@@ -82,8 +89,9 @@ function formatDate(value) {
 
 function getErrorMessage(error) {
     return (
-        error?.message ||
         error?.context?.message ||
+        error?.message ||
+        error?.error_description ||
         "Something went wrong. Please try again."
     );
 }
@@ -104,13 +112,17 @@ function RoleBadge({ role }) {
     const isManager = role === "manager";
 
     return (
-        <span className={`um-role ${isManager ? "um-role-manager" : "um-role-staff"}`}>
+        <span
+            className={`um-role ${isManager ? "um-role-manager" : "um-role-staff"
+                }`}
+        >
             {isManager ? (
                 <BriefcaseBusiness size={13} />
             ) : (
                 <UserRound size={13} />
             )}
-            {ROLE_LABELS[role] || role}
+
+            {ROLE_LABELS[role] || role || "Employee"}
         </span>
     );
 }
@@ -133,60 +145,150 @@ function StatCard({ title, value, description, icon: Icon, color }) {
 
 export default function UsersPage() {
     const outletContext = useOutletContext() || {};
-    const role = outletContext.role || outletContext.membership?.role;
-    const businessId = outletContext.businessId || outletContext.membership?.business_id;
+
+    // Support different context structures used by the dashboard.
+    const membership =
+        outletContext.membership ||
+        outletContext.activeMembership ||
+        {};
+
+    const activeBusiness =
+        outletContext.activeBusiness ||
+        outletContext.business ||
+        outletContext.currentBusiness ||
+        {};
+
+    const profile = outletContext.profile || {};
+
+    const role =
+        outletContext.role ||
+        membership.role ||
+        profile.role;
+
+    const businessId =
+        outletContext.businessId ||
+        outletContext.activeBusinessId ||
+        outletContext.currentBusinessId ||
+        membership.business_id ||
+        membership.businessId ||
+        activeBusiness.id ||
+        activeBusiness.business_id ||
+        null;
+
+    const isAdmin = role === "admin";
 
     const [employees, setEmployees] = useState([]);
+    const [unassignedEmployees, setUnassignedEmployees] = useState([]);
+
     const [loading, setLoading] = useState(true);
     const [refreshing, setRefreshing] = useState(false);
+
     const [search, setSearch] = useState("");
     const [statusFilter, setStatusFilter] = useState("all");
     const [roleFilter, setRoleFilter] = useState("all");
+
     const [message, setMessage] = useState(null);
     const [actionLoading, setActionLoading] = useState("");
+    const [claimingEmployee, setClaimingEmployee] = useState("");
+
     const [selectedEmployee, setSelectedEmployee] = useState(null);
-    const [welcomeCode, setWelcomeCode] = useState("");
     const [showCodeModal, setShowCodeModal] = useState(false);
+    const [codeEmailAction, setCodeEmailAction] = useState("approved");
+
     const [showRejectModal, setShowRejectModal] = useState(false);
     const [rejectionReason, setRejectionReason] = useState("");
+
     const [showDetails, setShowDetails] = useState(null);
 
-    const isAdmin = role === "admin";
+    const notificationTimer = useRef(null);
+    const loadingRef = useRef(false);
 
     const notify = useCallback((type, text) => {
         setMessage({ type, text });
 
-        window.setTimeout(() => {
+        if (notificationTimer.current) {
+            window.clearTimeout(notificationTimer.current);
+        }
+
+        notificationTimer.current = window.setTimeout(() => {
             setMessage(null);
-        }, 4500);
+        }, 5000);
     }, []);
 
-    const invokeWorkflow = useCallback(async (action, payload = {}) => {
-        const { data, error } = await supabase.functions.invoke(
-            FUNCTION_NAME,
-            {
-                body: {
-                    action,
-                    ...payload,
-                },
+    useEffect(() => {
+        return () => {
+            if (notificationTimer.current) {
+                window.clearTimeout(notificationTimer.current);
             }
-        );
+        };
+    }, []);
+
+    // -----------------------------------------------------
+    // EDGE FUNCTION REQUEST
+    // -----------------------------------------------------
+
+    const invokeWorkflow = useCallback(async (action, payload = {}) => {
+        const {
+            data,
+            error,
+        } = await supabase.functions.invoke(FUNCTION_NAME, {
+            body: {
+                action,
+                ...payload,
+            },
+        });
 
         if (error) {
             throw new Error(getErrorMessage(error));
         }
 
-        if (!data?.success) {
-            throw new Error(data?.message || "The requested operation failed.");
+        if (!data) {
+            throw new Error("The server returned an empty response.");
+        }
+
+        if (data.success === false) {
+            throw new Error(
+                data.message ||
+                data.error ||
+                "The requested operation failed."
+            );
         }
 
         return data;
     }, []);
 
     // -----------------------------------------------------
-    // LOAD EMPLOYEES
+    // NORMALIZE EMPLOYEE DATA
     // -----------------------------------------------------
 
+    const normalizeEmployees = useCallback((records) => {
+        if (!Array.isArray(records)) return [];
+
+        return records
+            .filter((item) => item && item.id)
+            .map((item) => ({
+                ...item,
+                full_name:
+                    item.full_name ||
+                    item.name ||
+                    item.profiles?.full_name ||
+                    "Unnamed employee",
+                email:
+                    item.email ||
+                    item.profiles?.email ||
+                    "",
+                requested_role:
+                    item.requested_role ||
+                    item.role ||
+                    item.profiles?.role ||
+                    "inventory_staff",
+                status: item.status || "pending",
+            }));
+    }, []);
+
+    // -----------------------------------------------------
+    // LOAD EMPLOYEES
+    // -----------------------------------------------------
     const loadEmployees = useCallback(async (isRefresh = false) => {
         if (!isAdmin) {
             setLoading(false);
@@ -200,9 +302,44 @@ export default function UsersPage() {
         }
 
         try {
-            const data = await invokeWorkflow("list-employees");
+            // Always retrieve unassigned registrations.
+            const unassignedResult = await invokeWorkflow(
+                "list-unassigned-registrations"
+            );
 
-            setEmployees(Array.isArray(data.employees) ? data.employees : []);
+            const unassigned = Array.isArray(unassignedResult.registrations)
+                ? unassignedResult.registrations
+                : [];
+
+            // Retrieve assigned employees only when a business is selected.
+            let businessEmployees = [];
+
+            if (businessId) {
+                const businessResult = await invokeWorkflow(
+                    "list-employees",
+                    { businessId }
+                );
+
+                businessEmployees = Array.isArray(businessResult.employees)
+                    ? businessResult.employees
+                    : [];
+            }
+
+            setUnassignedEmployees(unassigned);
+
+            const combined = [
+                ...businessEmployees,
+                ...unassigned,
+            ];
+
+            const uniqueEmployees = Array.from(
+                new Map(
+                    combined.map(employee => [employee.id, employee])
+                ).values()
+            );
+
+            setEmployees(uniqueEmployees);
+
         } catch (error) {
             console.error("Load employees error:", error);
             notify("error", getErrorMessage(error));
@@ -210,25 +347,85 @@ export default function UsersPage() {
             setLoading(false);
             setRefreshing(false);
         }
-    }, [isAdmin, invokeWorkflow, notify]);
+    }, [isAdmin, businessId, invokeWorkflow, notify]);
 
     useEffect(() => {
         loadEmployees();
     }, [loadEmployees]);
 
     // -----------------------------------------------------
+    // SUPABASE REALTIME
+    // -----------------------------------------------------
+
+    useEffect(() => {
+        if (!isAdmin) return;
+
+        const channel = supabase
+            .channel(
+                `employee-registrations-${businessId || "admin"}`
+            )
+            .on(
+                "postgres_changes",
+                {
+                    event: "*",
+                    schema: "public",
+                    table: "employee_registrations",
+                },
+                () => {
+                    loadEmployees(true);
+                }
+            )
+            .subscribe((status) => {
+                console.log(
+                    "Employee registration realtime status:",
+                    status
+                );
+            });
+
+        return () => {
+            supabase.removeChannel(channel);
+        };
+    }, [isAdmin, businessId, loadEmployees]);
+
+    // -----------------------------------------------------
     // STATISTICS
     // -----------------------------------------------------
 
     const stats = useMemo(() => {
+        const businessEmployees = businessId
+            ? employees.filter(
+                (item) => item.business_id === businessId
+            )
+            : [];
+
         return {
-            total: employees.length,
-            pending: employees.filter((item) => item.status === "pending").length,
-            approved: employees.filter((item) => item.status === "approved").length,
-            verified: employees.filter((item) => item.status === "verified").length,
-            rejected: employees.filter((item) => item.status === "rejected").length,
+            total:
+                businessEmployees.length +
+                unassignedEmployees.length,
+
+            pending: employees.filter(
+                (item) => item.status === "pending"
+            ).length,
+
+            approved: employees.filter(
+                (item) => item.status === "approved"
+            ).length,
+
+            verified: employees.filter(
+                (item) => item.status === "verified"
+            ).length,
+
+            rejected: employees.filter(
+                (item) => item.status === "rejected"
+            ).length,
+
+            unassigned: unassignedEmployees.length,
         };
-    }, [employees]);
+    }, [
+        employees,
+        unassignedEmployees,
+        businessId,
+    ]);
 
     // -----------------------------------------------------
     // SEARCH AND FILTER
@@ -251,17 +448,91 @@ export default function UsersPage() {
                 roleFilter === "all" ||
                 employee.requested_role === roleFilter;
 
-            return matchesSearch && matchesStatus && matchesRole;
+            return (
+                matchesSearch &&
+                matchesStatus &&
+                matchesRole
+            );
         });
-    }, [employees, search, statusFilter, roleFilter]);
+    }, [
+        employees,
+        search,
+        statusFilter,
+        roleFilter,
+    ]);
+
+    // -----------------------------------------------------
+    // CLAIM EMPLOYEE
+    // -----------------------------------------------------
+
+    const handleClaimEmployee = async (employee) => {
+        if (!businessId) {
+            notify(
+                "error",
+                "Select an active business before claiming an employee."
+            );
+            return;
+        }
+
+        if (employee.business_id) {
+            notify(
+                "error",
+                "This registration has already been assigned to a business."
+            );
+            return;
+        }
+
+        const confirmed = window.confirm(
+            `Claim ${employee.full_name}'s registration for your current business?`
+        );
+
+        if (!confirmed) return;
+
+        setClaimingEmployee(employee.id);
+
+        try {
+            await invokeWorkflow(
+                "claim-employee-registration",
+                {
+                    registrationId: employee.id,
+                    businessId,
+                }
+            );
+
+            notify(
+                "success",
+                `${employee.full_name} has been assigned to your business.`
+            );
+
+            await loadEmployees(true);
+        } catch (error) {
+            console.error("Claim employee error:", error);
+            notify("error", getErrorMessage(error));
+        } finally {
+            setClaimingEmployee("");
+        }
+    };
 
     // -----------------------------------------------------
     // APPROVE EMPLOYEE
     // -----------------------------------------------------
 
     const handleApprove = async (employee) => {
+        if (!businessId) {
+            notify("error", "No active business selected.");
+            return;
+        }
+
+        if (employee.business_id !== businessId) {
+            notify(
+                "error",
+                "This employee must be claimed by your business before approval."
+            );
+            return;
+        }
+
         const confirmed = window.confirm(
-            `Approve ${employee.full_name}'s registration?\n\nA one-time welcome code will be generated.`
+            `Approve ${employee.full_name}?\n\nA one-time Welcome Code will be emailed to:\n${employee.email}`
         );
 
         if (!confirmed) return;
@@ -269,15 +540,22 @@ export default function UsersPage() {
         setActionLoading(`approve-${employee.id}`);
 
         try {
-            const data = await invokeWorkflow("approve-employee", {
-                registrationId: employee.id,
-            });
+            await invokeWorkflow(
+                "approve-employee",
+                {
+                    registrationId: employee.id,
+                }
+            );
 
             setSelectedEmployee(employee);
-            setWelcomeCode(data.welcomeCode || "");
+            setCodeEmailAction("approved");
             setShowCodeModal(true);
 
-            notify("success", "Employee registration approved.");
+            notify(
+                "success",
+                `Employee approved. The Welcome Code was sent to ${employee.email}.`
+            );
+
             await loadEmployees(true);
         } catch (error) {
             console.error("Approve employee error:", error);
@@ -300,18 +578,30 @@ export default function UsersPage() {
     const handleReject = async () => {
         if (!selectedEmployee) return;
 
+        if (selectedEmployee.business_id !== businessId) {
+            notify(
+                "error",
+                "You can only reject registrations assigned to your business."
+            );
+            return;
+        }
+
         setActionLoading(`reject-${selectedEmployee.id}`);
 
         try {
-            await invokeWorkflow("reject-employee", {
-                registrationId: selectedEmployee.id,
-                reason: rejectionReason.trim(),
-            });
+            await invokeWorkflow(
+                "reject-employee",
+                {
+                    registrationId: selectedEmployee.id,
+                    reason: rejectionReason.trim(),
+                }
+            );
 
             setShowRejectModal(false);
             setSelectedEmployee(null);
 
             notify("success", "Registration request rejected.");
+
             await loadEmployees(true);
         } catch (error) {
             console.error("Reject employee error:", error);
@@ -326,8 +616,16 @@ export default function UsersPage() {
     // -----------------------------------------------------
 
     const handleResendCode = async (employee) => {
+        if (!businessId || employee.business_id !== businessId) {
+            notify(
+                "error",
+                "You can only resend codes for employees assigned to your business."
+            );
+            return;
+        }
+
         const confirmed = window.confirm(
-            `Generate a replacement welcome code for ${employee.full_name}?`
+            `Send a replacement Welcome Code to ${employee.email}?\n\nThe previous unused code should be revoked.`
         );
 
         if (!confirmed) return;
@@ -335,15 +633,22 @@ export default function UsersPage() {
         setActionLoading(`resend-${employee.id}`);
 
         try {
-            const data = await invokeWorkflow("resend-code", {
-                registrationId: employee.id,
-            });
+            await invokeWorkflow(
+                "resend-code",
+                {
+                    registrationId: employee.id,
+                }
+            );
 
             setSelectedEmployee(employee);
-            setWelcomeCode(data.welcomeCode || "");
+            setCodeEmailAction("resent");
             setShowCodeModal(true);
 
-            notify("success", "Replacement welcome code generated.");
+            notify(
+                "success",
+                `A replacement Welcome Code was sent to ${employee.email}.`
+            );
+
             await loadEmployees(true);
         } catch (error) {
             console.error("Resend code error:", error);
@@ -358,6 +663,14 @@ export default function UsersPage() {
     // -----------------------------------------------------
 
     const handleRemoveEmployee = async (employee) => {
+        if (!businessId || employee.business_id !== businessId) {
+            notify(
+                "error",
+                "You can only remove employees assigned to your business."
+            );
+            return;
+        }
+
         const confirmed = window.confirm(
             `Remove ${employee.full_name} from this business?\n\nThis will revoke their business access.`
         );
@@ -367,32 +680,21 @@ export default function UsersPage() {
         setActionLoading(`remove-${employee.id}`);
 
         try {
-            await invokeWorkflow("remove-employee", {
-                registrationId: employee.id,
-            });
+            await invokeWorkflow(
+                "remove-employee",
+                {
+                    registrationId: employee.id,
+                }
+            );
 
             notify("success", "Employee removed successfully.");
+
             await loadEmployees(true);
         } catch (error) {
             console.error("Remove employee error:", error);
             notify("error", getErrorMessage(error));
         } finally {
             setActionLoading("");
-        }
-    };
-
-    // -----------------------------------------------------
-    // COPY WELCOME CODE
-    // -----------------------------------------------------
-
-    const copyWelcomeCode = async () => {
-        if (!welcomeCode) return;
-
-        try {
-            await navigator.clipboard.writeText(welcomeCode);
-            notify("success", "Welcome code copied.");
-        } catch {
-            notify("error", "Unable to copy. Please select and copy the code.");
         }
     };
 
@@ -412,8 +714,13 @@ export default function UsersPage() {
         );
     }
 
+    // -----------------------------------------------------
+    // PAGE UI
+    // -----------------------------------------------------
+
     return (
         <div className="um-page">
+
             {/* HEADER */}
 
             <div className="um-header">
@@ -434,7 +741,7 @@ export default function UsersPage() {
                 <button
                     className="um-refresh-button"
                     onClick={() => loadEmployees(true)}
-                    disabled={refreshing}
+                    disabled={refreshing || loading}
                 >
                     <RefreshCw
                         size={16}
@@ -447,7 +754,9 @@ export default function UsersPage() {
             {/* NOTIFICATION */}
 
             {message && (
-                <div className={`um-notification um-notification-${message.type}`}>
+                <div
+                    className={`um-notification um-notification-${message.type}`}
+                >
                     {message.type === "success" ? (
                         <CheckCircle2 size={18} />
                     ) : (
@@ -456,9 +765,25 @@ export default function UsersPage() {
 
                     <span>{message.text}</span>
 
-                    <button onClick={() => setMessage(null)}>
+                    <button
+                        onClick={() => setMessage(null)}
+                        aria-label="Close notification"
+                    >
                         <X size={16} />
                     </button>
+                </div>
+            )}
+
+            {/* BUSINESS CONTEXT WARNING */}
+
+            {!businessId && (
+                <div className="um-context-warning">
+                    <AlertCircle size={17} />
+                    <span>
+                        No active business is selected. You can view unassigned
+                        registrations, but you must select a business to claim
+                        and manage employees.
+                    </span>
                 </div>
             )}
 
@@ -468,7 +793,7 @@ export default function UsersPage() {
                 <StatCard
                     title="Total Employees"
                     value={stats.total}
-                    description="All registration records"
+                    description="Business and unassigned records"
                     icon={Users}
                     color="purple"
                 />
@@ -476,7 +801,7 @@ export default function UsersPage() {
                 <StatCard
                     title="Pending Requests"
                     value={stats.pending}
-                    description="Waiting for your approval"
+                    description="Waiting for approval"
                     icon={Clock3}
                     color="amber"
                 />
@@ -496,6 +821,14 @@ export default function UsersPage() {
                     icon={ShieldCheck}
                     color="green"
                 />
+
+                <StatCard
+                    title="Unassigned"
+                    value={stats.unassigned}
+                    description="Waiting to be claimed"
+                    icon={UserPlus}
+                    color="amber"
+                />
             </div>
 
             {/* EMPLOYEE MANAGEMENT */}
@@ -504,11 +837,13 @@ export default function UsersPage() {
                 <div className="um-card-header">
                     <div>
                         <h2>Team Members</h2>
-                        <p>Review and manage employee accounts.</p>
+                        <p>
+                            Review and manage employee accounts.
+                        </p>
                     </div>
 
                     <span className="um-total-label">
-                        {employees.length} records
+                        {filteredEmployees.length} records
                     </span>
                 </div>
 
@@ -522,7 +857,9 @@ export default function UsersPage() {
                             type="text"
                             placeholder="Search name or email..."
                             value={search}
-                            onChange={(event) => setSearch(event.target.value)}
+                            onChange={(event) =>
+                                setSearch(event.target.value)
+                            }
                         />
                     </div>
 
@@ -531,7 +868,9 @@ export default function UsersPage() {
 
                         <select
                             value={statusFilter}
-                            onChange={(event) => setStatusFilter(event.target.value)}
+                            onChange={(event) =>
+                                setStatusFilter(event.target.value)
+                            }
                         >
                             <option value="all">All statuses</option>
                             <option value="pending">Pending</option>
@@ -546,11 +885,15 @@ export default function UsersPage() {
 
                         <select
                             value={roleFilter}
-                            onChange={(event) => setRoleFilter(event.target.value)}
+                            onChange={(event) =>
+                                setRoleFilter(event.target.value)
+                            }
                         >
                             <option value="all">All roles</option>
                             <option value="manager">Manager</option>
-                            <option value="inventory_staff">Inventory Staff</option>
+                            <option value="inventory_staff">
+                                Inventory Staff
+                            </option>
                         </select>
                     </div>
                 </div>
@@ -559,8 +902,11 @@ export default function UsersPage() {
 
                 {loading ? (
                     <div className="um-loading">
-                        <LoaderCircle size={30} className="um-spin" />
-                        <p>Loading team members...</p>
+                        <LoaderCircle
+                            size={30}
+                            className="um-spin"
+                        />
+                        <p>Loading employee registrations...</p>
                     </div>
                 ) : filteredEmployees.length === 0 ? (
                     <div className="um-empty">
@@ -572,9 +918,21 @@ export default function UsersPage() {
 
                         <p>
                             {employees.length === 0
-                                ? "Employee registration requests will appear here."
+                                ? "No employee registrations were returned by the server. Check the account-workflow function and its database permissions."
                                 : "Try changing your search or filters."}
                         </p>
+
+                        <button
+                            className="um-action-button"
+                            onClick={() => loadEmployees(true)}
+                            disabled={refreshing}
+                        >
+                            <RefreshCw
+                                size={14}
+                                className={refreshing ? "um-spin" : ""}
+                            />
+                            Try again
+                        </button>
                     </div>
                 ) : (
                     <div className="um-table-wrapper">
@@ -590,158 +948,242 @@ export default function UsersPage() {
                             </thead>
 
                             <tbody>
-                                {filteredEmployees.map((employee) => (
-                                    <tr key={employee.id}>
-                                        <td>
-                                            <div className="um-employee">
-                                                <div className="um-avatar">
-                                                    {getInitials(employee.full_name)}
+                                {filteredEmployees.map((employee) => {
+                                    const isUnassigned =
+                                        !employee.business_id;
+
+                                    const belongsToCurrentBusiness =
+                                        businessId &&
+                                        employee.business_id === businessId;
+
+                                    const isBusy =
+                                        !!actionLoading ||
+                                        !!claimingEmployee;
+
+                                    return (
+                                        <tr key={employee.id}>
+                                            <td>
+                                                <div className="um-employee">
+                                                    <div className="um-avatar">
+                                                        {getInitials(
+                                                            employee.full_name
+                                                        )}
+                                                    </div>
+
+                                                    <div className="um-employee-info">
+                                                        <strong>
+                                                            {employee.full_name}
+                                                        </strong>
+
+                                                        <span>
+                                                            <Mail size={12} />
+                                                            {employee.email || "No email"}
+                                                        </span>
+                                                    </div>
                                                 </div>
+                                            </td>
 
-                                                <div className="um-employee-info">
-                                                    <strong>{employee.full_name}</strong>
-                                                    <span>
-                                                        <Mail size={12} />
-                                                        {employee.email}
-                                                    </span>
-                                                </div>
-                                            </div>
-                                        </td>
+                                            <td>
+                                                <RoleBadge
+                                                    role={employee.requested_role}
+                                                />
+                                            </td>
 
-                                        <td>
-                                            <RoleBadge role={employee.requested_role} />
-                                        </td>
+                                            <td>
+                                                <span className="um-date">
+                                                    {formatDate(employee.created_at)}
+                                                </span>
+                                            </td>
 
-                                        <td>
-                                            <span className="um-date">
-                                                {formatDate(employee.created_at)}
-                                            </span>
-                                        </td>
+                                            <td>
+                                                <StatusBadge
+                                                    status={employee.status}
+                                                />
+                                            </td>
 
-                                        <td>
-                                            <StatusBadge status={employee.status} />
-                                        </td>
+                                            <td>
+                                                <div className="um-actions">
 
-                                        <td>
-                                            <div className="um-actions">
-                                                {employee.status === "pending" && (
-                                                    <>
-                                                        <button
-                                                            className="um-icon-button um-approve"
-                                                            title="Approve"
-                                                            disabled={!!actionLoading}
-                                                            onClick={() => handleApprove(employee)}
-                                                        >
-                                                            {actionLoading === `approve-${employee.id}` ? (
-                                                                <LoaderCircle size={16} className="um-spin" />
+                                                    {/* PENDING */}
+
+                                                    {employee.status === "pending" && (
+                                                        <>
+                                                            {isUnassigned ? (
+                                                                <button
+                                                                    className="um-action-button"
+                                                                    title="Claim employee for this business"
+                                                                    disabled={
+                                                                        !businessId ||
+                                                                        isBusy
+                                                                    }
+                                                                    onClick={() =>
+                                                                        handleClaimEmployee(employee)
+                                                                    }
+                                                                >
+                                                                    {claimingEmployee === employee.id ? (
+                                                                        <LoaderCircle
+                                                                            size={15}
+                                                                            className="um-spin"
+                                                                        />
+                                                                    ) : (
+                                                                        <UserCheck size={15} />
+                                                                    )}
+
+                                                                    Claim
+                                                                </button>
+                                                            ) : belongsToCurrentBusiness ? (
+                                                                <>
+                                                                    <button
+                                                                        className="um-icon-button um-approve"
+                                                                        title="Approve and send Welcome Code"
+                                                                        disabled={isBusy}
+                                                                        onClick={() =>
+                                                                            handleApprove(employee)
+                                                                        }
+                                                                    >
+                                                                        {actionLoading === `approve-${employee.id}` ? (
+                                                                            <LoaderCircle
+                                                                                size={16}
+                                                                                className="um-spin"
+                                                                            />
+                                                                        ) : (
+                                                                            <Check size={17} />
+                                                                        )}
+                                                                    </button>
+
+                                                                    <button
+                                                                        className="um-icon-button um-reject"
+                                                                        title="Reject registration"
+                                                                        disabled={isBusy}
+                                                                        onClick={() =>
+                                                                            openRejectModal(employee)
+                                                                        }
+                                                                    >
+                                                                        <X size={17} />
+                                                                    </button>
+                                                                </>
                                                             ) : (
-                                                                <Check size={17} />
+                                                                <span className="um-date">
+                                                                    Assigned to another business
+                                                                </span>
                                                             )}
-                                                        </button>
+                                                        </>
+                                                    )}
 
-                                                        <button
-                                                            className="um-icon-button um-reject"
-                                                            title="Reject"
-                                                            disabled={!!actionLoading}
-                                                            onClick={() => openRejectModal(employee)}
-                                                        >
-                                                            <X size={17} />
-                                                        </button>
-                                                    </>
-                                                )}
+                                                    {/* APPROVED */}
 
-                                                {employee.status === "approved" && (
+                                                    {employee.status === "approved" &&
+                                                        belongsToCurrentBusiness && (
+                                                            <button
+                                                                className="um-action-button"
+                                                                disabled={isBusy}
+                                                                onClick={() =>
+                                                                    handleResendCode(employee)
+                                                                }
+                                                            >
+                                                                {actionLoading === `resend-${employee.id}` ? (
+                                                                    <LoaderCircle
+                                                                        size={14}
+                                                                        className="um-spin"
+                                                                    />
+                                                                ) : (
+                                                                    <Send size={14} />
+                                                                )}
+
+                                                                Resend code
+                                                            </button>
+                                                        )}
+
+                                                    {/* VERIFIED */}
+
+                                                    {employee.status === "verified" &&
+                                                        belongsToCurrentBusiness && (
+                                                            <button
+                                                                className="um-icon-button um-remove"
+                                                                title="Remove employee"
+                                                                disabled={isBusy}
+                                                                onClick={() =>
+                                                                    handleRemoveEmployee(employee)
+                                                                }
+                                                            >
+                                                                {actionLoading === `remove-${employee.id}` ? (
+                                                                    <LoaderCircle
+                                                                        size={16}
+                                                                        className="um-spin"
+                                                                    />
+                                                                ) : (
+                                                                    <Trash2 size={16} />
+                                                                )}
+                                                            </button>
+                                                        )}
+
+                                                    {/* DETAILS */}
+
                                                     <button
-                                                        className="um-action-button"
-                                                        disabled={!!actionLoading}
-                                                        onClick={() => handleResendCode(employee)}
+                                                        className="um-icon-button um-view"
+                                                        title="View details"
+                                                        onClick={() =>
+                                                            setShowDetails(employee.id)
+                                                        }
                                                     >
-                                                        <Send size={14} />
-                                                        Resend code
+                                                        <Eye size={16} />
                                                     </button>
-                                                )}
-
-                                                {employee.status === "verified" && (
-                                                    <button
-                                                        className="um-icon-button um-remove"
-                                                        title="Remove employee"
-                                                        disabled={!!actionLoading}
-                                                        onClick={() => handleRemoveEmployee(employee)}
-                                                    >
-                                                        <Trash2 size={16} />
-                                                    </button>
-                                                )}
-
-                                                <button
-                                                    className="um-icon-button um-view"
-                                                    title="View details"
-                                                    onClick={() =>
-                                                        setShowDetails(
-                                                            showDetails === employee.id
-                                                                ? null
-                                                                : employee.id
-                                                        )
-                                                    }
-                                                >
-                                                    <Eye size={16} />
-                                                </button>
-                                            </div>
-                                        </td>
-                                    </tr>
-                                ))}
+                                                </div>
+                                            </td>
+                                        </tr>
+                                    );
+                                })}
                             </tbody>
                         </table>
                     </div>
                 )}
 
                 <div className="um-table-footer">
-                    Showing {filteredEmployees.length} of {employees.length} employees
+                    Showing {filteredEmployees.length} of{" "}
+                    {employees.length} employee registrations
                 </div>
             </div>
 
-            {/* WELCOME CODE MODAL */}
+            {/* WELCOME CODE EMAIL CONFIRMATION */}
 
             {showCodeModal && (
                 <div className="um-modal-overlay">
                     <div className="um-modal">
                         <div className="um-modal-icon um-modal-success">
-                            <KeyRound size={27} />
+                            <Mail size={27} />
                         </div>
 
-                        <h2>Welcome Code Generated</h2>
+                        <h2>
+                            {codeEmailAction === "resent"
+                                ? "Welcome Code Resent"
+                                : "Welcome Code Sent"}
+                        </h2>
 
                         <p>
-                            Give this one-time code to{" "}
-                            <strong>{selectedEmployee?.full_name}</strong>.
-                            They must enter it during their first login.
+                            The one-time Welcome Code has been sent to:
                         </p>
 
-                        {welcomeCode ? (
-                            <div className="um-code-box">
-                                <code>{welcomeCode}</code>
-
-                                <button onClick={copyWelcomeCode}>
-                                    <Copy size={17} />
-                                </button>
-                            </div>
-                        ) : (
-                            <div className="um-modal-warning">
-                                The code was generated, but the server did not return
-                                its value. Check the Edge Function response.
-                            </div>
-                        )}
+                        <div className="um-code-box">
+                            <strong>
+                                {selectedEmployee?.email}
+                            </strong>
+                        </div>
 
                         <div className="um-code-warning">
                             <AlertCircle size={16} />
-                            This code is displayed only once. Copy it and share it
-                            securely with the employee.
+
+                            <span>
+                                The employee must sign in using their registered
+                                email and password, then enter the emailed
+                                Welcome Code to verify their account for the
+                                first time.
+                            </span>
                         </div>
 
                         <button
                             className="um-primary-button"
                             onClick={() => {
                                 setShowCodeModal(false);
-                                setWelcomeCode("");
                                 setSelectedEmployee(null);
                             }}
                         >
@@ -764,21 +1206,29 @@ export default function UsersPage() {
 
                         <p>
                             Reject the registration request from{" "}
-                            <strong>{selectedEmployee?.full_name}</strong>?
+                            <strong>
+                                {selectedEmployee?.full_name}
+                            </strong>
+                            ?
                         </p>
 
                         <textarea
                             className="um-rejection-input"
                             placeholder="Reason for rejection (optional)"
                             value={rejectionReason}
-                            onChange={(event) => setRejectionReason(event.target.value)}
+                            onChange={(event) =>
+                                setRejectionReason(event.target.value)
+                            }
                             rows={4}
                         />
 
                         <div className="um-modal-actions">
                             <button
                                 className="um-secondary-button"
-                                onClick={() => setShowRejectModal(false)}
+                                onClick={() => {
+                                    setShowRejectModal(false);
+                                    setSelectedEmployee(null);
+                                }}
                                 disabled={!!actionLoading}
                             >
                                 Cancel
@@ -789,11 +1239,15 @@ export default function UsersPage() {
                                 onClick={handleReject}
                                 disabled={!!actionLoading}
                             >
-                                {actionLoading ? (
-                                    <LoaderCircle size={16} className="um-spin" />
+                                {actionLoading.startsWith("reject-") ? (
+                                    <LoaderCircle
+                                        size={16}
+                                        className="um-spin"
+                                    />
                                 ) : (
                                     <X size={16} />
                                 )}
+
                                 Reject Request
                             </button>
                         </div>
@@ -801,7 +1255,7 @@ export default function UsersPage() {
                 </div>
             )}
 
-            {/* DETAILS MODAL */}
+            {/* EMPLOYEE DETAILS MODAL */}
 
             {showDetails && (
                 <div className="um-modal-overlay">
@@ -835,7 +1289,8 @@ export default function UsersPage() {
                                         <div>
                                             <span>Requested role</span>
                                             <strong>
-                                                {ROLE_LABELS[employee.requested_role]}
+                                                {ROLE_LABELS[employee.requested_role] ||
+                                                    employee.requested_role}
                                             </strong>
                                         </div>
 
@@ -846,23 +1301,49 @@ export default function UsersPage() {
 
                                         <div>
                                             <span>Registration date</span>
-                                            <strong>{formatDate(employee.created_at)}</strong>
+                                            <strong>
+                                                {formatDate(employee.created_at)}
+                                            </strong>
                                         </div>
 
                                         <div>
                                             <span>Approved date</span>
-                                            <strong>{formatDate(employee.approved_at)}</strong>
+                                            <strong>
+                                                {formatDate(employee.approved_at)}
+                                            </strong>
                                         </div>
 
                                         <div>
                                             <span>Verified date</span>
-                                            <strong>{formatDate(employee.verified_at)}</strong>
+                                            <strong>
+                                                {formatDate(employee.verified_at)}
+                                            </strong>
+                                        </div>
+
+                                        <div>
+                                            <span>Business assignment</span>
+                                            <strong>
+                                                {!employee.business_id
+                                                    ? "Not yet claimed"
+                                                    : employee.claimed_at
+                                                        ? "Claimed by Admin"
+                                                        : "Assigned"}
+                                            </strong>
+                                        </div>
+
+                                        <div>
+                                            <span>Claimed date</span>
+                                            <strong>
+                                                {formatDate(employee.claimed_at)}
+                                            </strong>
                                         </div>
 
                                         {employee.rejection_reason && (
                                             <div>
                                                 <span>Rejection reason</span>
-                                                <strong>{employee.rejection_reason}</strong>
+                                                <strong>
+                                                    {employee.rejection_reason}
+                                                </strong>
                                             </div>
                                         )}
                                     </div>
@@ -879,6 +1360,8 @@ export default function UsersPage() {
                     </div>
                 </div>
             )}
+
+            {/* PAGE STYLES */}
 
             <style>{`
                 .um-page {
@@ -911,7 +1394,7 @@ export default function UsersPage() {
                 .um-header h1 {
                     font-size: 27px;
                     font-weight: 750;
-                    letter-spacing: -0.8px;
+                    letter-spacing: -.8px;
                     margin: 0 0 7px;
                 }
 
@@ -941,6 +1424,24 @@ export default function UsersPage() {
                 .um-action-button:disabled {
                     opacity: .5;
                     cursor: not-allowed;
+                }
+
+                .um-context-warning {
+                    display: flex;
+                    align-items: flex-start;
+                    gap: 10px;
+                    padding: 12px 15px;
+                    margin-bottom: 17px;
+                    border-radius: 10px;
+                    color: #d97706;
+                    background: rgba(217,119,6,.10);
+                    font-size: 12px;
+                    line-height: 1.6;
+                }
+
+                .um-context-warning svg {
+                    flex-shrink: 0;
+                    margin-top: 1px;
                 }
 
                 .um-stats-grid {
@@ -988,6 +1489,10 @@ export default function UsersPage() {
                 .um-stat-icon-green {
                     color: #16a34a;
                     background: rgba(22,163,74,.12);
+                }
+
+                .um-stat-content {
+                    min-width: 0;
                 }
 
                 .um-stat-content p {
@@ -1044,6 +1549,7 @@ export default function UsersPage() {
                     padding: 7px 11px;
                     border: 1px solid var(--border);
                     border-radius: 20px;
+                    white-space: nowrap;
                 }
 
                 .um-toolbar {
@@ -1060,7 +1566,7 @@ export default function UsersPage() {
                     gap: 10px;
                     min-width: 150px;
                     padding: 0 12px;
-                    height: 40px;
+                    height: 42px;
                     border: 1px solid var(--border);
                     border-radius: 9px;
                     color: var(--muted);
@@ -1081,7 +1587,7 @@ export default function UsersPage() {
                 }
 
                 .um-filter {
-                    height: 40px;
+                    height: 42px;
                     display: flex;
                     align-items: center;
                     gap: 7px;
@@ -1155,6 +1661,7 @@ export default function UsersPage() {
                     color: var(--text);
                     font-size: 12px;
                     font-weight: 750;
+                    flex-shrink: 0;
                 }
 
                 .um-employee-info {
@@ -1229,11 +1736,12 @@ export default function UsersPage() {
                     display: flex;
                     align-items: center;
                     gap: 6px;
+                    flex-wrap: wrap;
                 }
 
                 .um-icon-button {
-                    width: 31px;
-                    height: 31px;
+                    width: 32px;
+                    height: 32px;
                     display: grid;
                     place-items: center;
                     border: 1px solid var(--border);
@@ -1265,7 +1773,7 @@ export default function UsersPage() {
                 }
 
                 .um-action-button {
-                    padding: 7px 9px;
+                    padding: 7px 10px;
                     font-size: 10px;
                     white-space: nowrap;
                 }
@@ -1286,12 +1794,16 @@ export default function UsersPage() {
                     justify-content: center;
                     color: var(--muted);
                     gap: 10px;
+                    padding: 25px;
+                    text-align: center;
                 }
 
                 .um-loading p,
                 .um-empty p {
                     font-size: 12px;
+                    line-height: 1.7;
                     margin: 0;
+                    max-width: 500px;
                 }
 
                 .um-empty h3 {
@@ -1332,6 +1844,7 @@ export default function UsersPage() {
 
                 .um-notification span {
                     flex: 1;
+                    overflow-wrap: anywhere;
                 }
 
                 .um-notification button {
@@ -1403,31 +1916,19 @@ export default function UsersPage() {
                 .um-code-box {
                     display: flex;
                     align-items: center;
-                    justify-content: space-between;
+                    justify-content: center;
                     padding: 15px;
                     border: 1px dashed var(--border);
                     border-radius: 11px;
                     background: var(--surface-secondary);
                     gap: 10px;
-                }
-
-                .um-code-box code {
-                    font-size: 20px;
-                    font-weight: 800;
-                    letter-spacing: 3px;
-                    color: var(--text);
                     overflow-wrap: anywhere;
                 }
 
-                .um-code-box button {
-                    width: 37px;
-                    height: 37px;
-                    border: 1px solid var(--border);
-                    border-radius: 8px;
-                    background: var(--surface);
+                .um-code-box strong {
+                    font-size: 13px;
                     color: var(--text);
-                    cursor: pointer;
-                    flex-shrink: 0;
+                    overflow-wrap: anywhere;
                 }
 
                 .um-code-warning {
@@ -1440,13 +1941,8 @@ export default function UsersPage() {
                     margin: 15px 0 20px;
                 }
 
-                .um-modal-warning {
-                    color: #d97706;
-                    font-size: 12px;
-                    padding: 12px;
-                    background: rgba(217,119,6,.10);
-                    border-radius: 8px;
-                    margin-bottom: 15px;
+                .um-code-warning svg {
+                    flex-shrink: 0;
                 }
 
                 .um-primary-button,
@@ -1565,12 +2061,34 @@ export default function UsersPage() {
                 }
 
                 @keyframes um-rotate {
-                    to { transform: rotate(360deg); }
+                    to {
+                        transform: rotate(360deg);
+                    }
                 }
 
-                @media (max-width: 1000px) {
+                @media (min-width: 1200px) {
+                    .um-stats-grid {
+                        grid-template-columns: repeat(5, minmax(0, 1fr));
+                    }
+                }
+
+                @media (max-width: 1199px) {
+                    .um-stats-grid {
+                        grid-template-columns: repeat(3, minmax(0, 1fr));
+                    }
+                }
+
+                @media (max-width: 850px) {
                     .um-stats-grid {
                         grid-template-columns: repeat(2, minmax(0, 1fr));
+                    }
+
+                    .um-toolbar {
+                        flex-wrap: wrap;
+                    }
+
+                    .um-search {
+                        flex-basis: 100%;
                     }
                 }
 
@@ -1581,14 +2099,6 @@ export default function UsersPage() {
 
                     .um-header h1 {
                         font-size: 23px;
-                    }
-
-                    .um-toolbar {
-                        flex-wrap: wrap;
-                    }
-
-                    .um-search {
-                        flex-basis: 100%;
                     }
 
                     .um-filter {

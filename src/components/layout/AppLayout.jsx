@@ -1,4 +1,3 @@
-
 import { useState } from "react";
 import { Outlet, useOutletContext } from "react-router-dom";
 
@@ -8,26 +7,34 @@ import Topbar from "./Topbar";
 function AppLayout() {
     const [sidebarOpen, setSidebarOpen] = useState(false);
 
-    // Receive authentication and business information
-    // from ProtectedRoute.
+    // Get authentication and business information
+    // passed from the parent route (ProtectedRoute).
     const outletContext = useOutletContext();
+
+    const closeSidebar = () => {
+        setSidebarOpen(false);
+    };
 
     return (
         <div className="app-shell">
 
+            {/* Mobile sidebar overlay */}
             {sidebarOpen && (
                 <button
+                    type="button"
                     className="mobile-overlay"
-                    onClick={() => setSidebarOpen(false)}
+                    onClick={closeSidebar}
                     aria-label="Close navigation"
                 />
             )}
 
+            {/* Sidebar */}
             <Sidebar
                 open={sidebarOpen}
-                onClose={() => setSidebarOpen(false)}
+                onClose={closeSidebar}
             />
 
+            {/* Main content */}
             <div className="main-wrapper">
 
                 <Topbar
@@ -35,14 +42,10 @@ function AppLayout() {
                 />
 
                 <main className="page-content">
-
-                    {/* Forward ProtectedRoute context to child pages */}
                     <Outlet context={outletContext} />
-
                 </main>
 
             </div>
-
         </div>
     );
 }

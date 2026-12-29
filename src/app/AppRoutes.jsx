@@ -35,9 +35,7 @@ function AppRoutes() {
             />
 
             {/* =====================================
-                ADMIN AUTHENTICATION
-
-                Only Admin can register independently.
+                ADMIN / SHOP OWNER AUTHENTICATION
             ===================================== */}
 
             <Route
@@ -63,8 +61,8 @@ function AppRoutes() {
             {/* =====================================
                 INVENTORY STAFF AUTHENTICATION
 
-                Admin creates staff accounts.
-                Staff can only log in.
+                Staff can register independently
+                using their Business Registration ID.
             ===================================== */}
 
             <Route
@@ -77,11 +75,21 @@ function AppRoutes() {
                 }
             />
 
+            <Route
+                path="/staff/register"
+                element={
+                    <AuthPage
+                        role="inventory_staff"
+                        mode="register"
+                    />
+                }
+            />
+
             {/* =====================================
                 MANAGER AUTHENTICATION
 
-                Admin creates manager accounts.
-                Managers can only log in.
+                Managers can register independently
+                using their Business Registration ID.
             ===================================== */}
 
             <Route
@@ -90,6 +98,16 @@ function AppRoutes() {
                     <AuthPage
                         role="manager"
                         mode="login"
+                    />
+                }
+            />
+
+            <Route
+                path="/manager/register"
+                element={
+                    <AuthPage
+                        role="manager"
+                        mode="register"
                     />
                 }
             />
@@ -129,12 +147,6 @@ function AppRoutes() {
 
             {/* =====================================
                 PROTECTED APPLICATION
-
-                All authenticated roles can access
-                the shared application layout.
-
-                Individual page permissions should
-                also be enforced by role.
             ===================================== */}
 
             <Route element={<ProtectedRoute />}>
