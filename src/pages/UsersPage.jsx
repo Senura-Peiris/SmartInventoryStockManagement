@@ -27,9 +27,11 @@ import {
     Filter,
     UserCheck,
     UserRound,
+    Copy,
 } from "lucide-react";
 
 import { supabase } from "../lib/supabase";
+import { KeyRound } from "lucide-react";
 
 const FUNCTION_NAME = "account-workflow";
 
@@ -194,6 +196,7 @@ export default function UsersPage() {
     const [selectedEmployee, setSelectedEmployee] = useState(null);
     const [showCodeModal, setShowCodeModal] = useState(false);
     const [codeEmailAction, setCodeEmailAction] = useState("approved");
+    const [adminWelcomeCode, setAdminWelcomeCode] = useState("");
 
     const [showRejectModal, setShowRejectModal] = useState(false);
     const [rejectionReason, setRejectionReason] = useState("");
@@ -597,7 +600,6 @@ export default function UsersPage() {
     // -----------------------------------------------------
     // APPROVE EMPLOYEE
     // -----------------------------------------------------
-
     const handleApprove = async (employee) => {
         if (!businessId) {
             notify("error", "No active business selected.");
@@ -613,7 +615,7 @@ export default function UsersPage() {
         }
 
         const confirmed = window.confirm(
-            `Approve ${employee.full_name}?\n\nA one-time Welcome Code will be emailed to:\n${employee.email}`
+            `Approve ${employee.full_name}?\n\nA Welcome Code will be generated for this employee. You will need to share it manually with them.`
         );
 
         if (!confirmed) return;
@@ -621,20 +623,27 @@ export default function UsersPage() {
         setActionLoading(`approve-${employee.id}`);
 
         try {
-            await invokeWorkflow(
+            const result = await invokeWorkflow(
                 "approve-employee",
                 {
                     registrationId: employee.id,
                 }
             );
 
+            if (!result.welcomeCode) {
+                throw new Error(
+                    "Employee was approved, but the Welcome Code was not returned. Please check the Edge Function."
+                );
+            }
+
             setSelectedEmployee(employee);
+            setAdminWelcomeCode(result.welcomeCode);
             setCodeEmailAction("approved");
             setShowCodeModal(true);
 
             notify(
                 "success",
-                `Employee approved. The Welcome Code was sent to ${employee.email}.`
+                `Employee approved. Copy the Welcome Code and send it to ${employee.email}.`
             );
 
             await loadEmployees(true);
@@ -700,13 +709,13 @@ export default function UsersPage() {
         if (!businessId || employee.business_id !== businessId) {
             notify(
                 "error",
-                "You can only resend codes for employees assigned to your business."
+                "You can only generate replacement codes for employees assigned to your business."
             );
             return;
         }
 
         const confirmed = window.confirm(
-            `Send a replacement Welcome Code to ${employee.email}?\n\nThe previous unused code should be revoked.`
+            `Generate a replacement Welcome Code for ${employee.full_name}?\n\nThe previous unused code will become invalid.`
         );
 
         if (!confirmed) return;
@@ -714,20 +723,27 @@ export default function UsersPage() {
         setActionLoading(`resend-${employee.id}`);
 
         try {
-            await invokeWorkflow(
+            const result = await invokeWorkflow(
                 "resend-code",
                 {
                     registrationId: employee.id,
                 }
             );
 
+            if (!result.welcomeCode) {
+                throw new Error(
+                    "The replacement Welcome Code was not returned."
+                );
+            }
+
             setSelectedEmployee(employee);
+            setAdminWelcomeCode(result.welcomeCode);
             setCodeEmailAction("resent");
             setShowCodeModal(true);
 
             notify(
                 "success",
-                `A replacement Welcome Code was sent to ${employee.email}.`
+                `A replacement Welcome Code was generated for ${employee.email}.`
             );
 
             await loadEmployees(true);
@@ -1225,39 +1241,74 @@ export default function UsersPage() {
                 </div>
             </div>
 
-            {/* WELCOME CODE EMAIL CONFIRMATION */}
+            {/* MANUAL WELCOME CODE MODAL */}
 
             {showCodeModal && (
                 <div className="um-modal-overlay">
                     <div className="um-modal">
                         <div className="um-modal-icon um-modal-success">
-                            <Mail size={27} />
+                            <KeyRound size={27} />
                         </div>
 
                         <h2>
                             {codeEmailAction === "resent"
-                                ? "Welcome Code Resent"
-                                : "Welcome Code Sent"}
+                                ? "Replacement Welcome Code"
+                                : "Employee Approved Successfully"}
                         </h2>
 
                         <p>
-                            The one-time Welcome Code has been sent to:
+                            Share this Welcome Code manually with:
                         </p>
 
                         <div className="um-code-box">
                             <strong>
                                 {selectedEmployee?.email}
                             </strong>
+
+                            <div
+                                style={{
+                                    marginTop: "15px",
+                                    fontSize: "25px",
+                                    fontWeight: "bold",
+                                    letterSpacing: "5px",
+                                    overflowWrap: "anywhere",
+                                }}
+                            >
+                                {adminWelcomeCode}
+                            </div>
                         </div>
+
+                        <button
+                            className="um-primary-button"
+                            onClick={async () => {
+                                try {
+                                    await navigator.clipboard.writeText(
+                                        adminWelcomeCode
+                                    );
+
+                                    notify(
+                                        "success",
+                                        "Welcome Code copied. You can now send it to the employee."
+                                    );
+                                } catch (error) {
+                                    notify(
+                                        "error",
+                                        "Could not copy the code. Please copy it manually."
+                                    );
+                                }
+                            }}
+                        >
+                            <Copy size={17} style={{ marginRight: "8px" }} />
+                            Copy Welcome Code
+                        </button>
 
                         <div className="um-code-warning">
                             <AlertCircle size={16} />
 
                             <span>
-                                The employee must sign in using their registered
-                                email and password, then enter the emailed
-                                Welcome Code to verify their account for the
-                                first time.
+                                Send this code to the employee using Gmail,
+                                WhatsApp, or another private communication channel.
+                                It expires after 24 hours and can only be used once.
                             </span>
                         </div>
 
@@ -1266,6 +1317,7 @@ export default function UsersPage() {
                             onClick={() => {
                                 setShowCodeModal(false);
                                 setSelectedEmployee(null);
+                                setAdminWelcomeCode("");
                             }}
                         >
                             Done

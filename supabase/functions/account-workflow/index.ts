@@ -4,20 +4,6 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SUPABASE_ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY")!;
 const SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-const APP_BASE_URL =
-  Deno.env.get("APP_BASE_URL") ||
-  "https://nimble-cactus-ad07cb.netlify.app";
-
-const emailClient = createClient(
-  SUPABASE_URL,
-  SUPABASE_ANON_KEY,
-  {
-    auth: {
-      persistSession: false,
-      autoRefreshToken: false,
-    },
-  },
-);
 
 const admin = createClient(SUPABASE_URL, SERVICE_ROLE_KEY, {
   auth: {
@@ -52,20 +38,31 @@ function json(data: unknown, status = 200) {
   });
 }
 
-async function sendEmployeeRecoveryEmail(email: string) {
-  const { error } = await emailClient.auth.resetPasswordForEmail(
-    email,
-    {
-      redirectTo: `${APP_BASE_URL}/reset-password`,
-    },
+// ------------------------------------------------------------
+// WELCOME CODE GENERATION
+// ------------------------------------------------------------
+
+function makeWelcomeCode() {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const bytes = new Uint8Array(10);
+
+  crypto.getRandomValues(bytes);
+
+  return Array.from(
+    bytes,
+    (byte) => alphabet[byte % alphabet.length],
+  ).join("");
+}
+
+async function hashWelcomeCode(code: string) {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(code.trim().toUpperCase()),
   );
 
-  if (error) {
-    throw new HttpError(
-      `Could not send employee activation email: ${error.message}`,
-      502,
-    );
-  }
+  return Array.from(new Uint8Array(digest))
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
 }
 
 async function getCaller(req: Request) {
@@ -754,8 +751,47 @@ case "approve-employee": {
     );
   }
 
+  if (!registration.user_id || !registration.email) {
+    throw new HttpError(
+      "Employee account or email is missing.",
+    );
+  }
+
+  if (
+    !["manager", "inventory_staff"].includes(
+      registration.requested_role,
+    )
+  ) {
+    throw new HttpError("Invalid employee role.");
+  }
+
+  // Generate a one-time Welcome Code.
+  const code = makeWelcomeCode();
+  const codeHash = await hashWelcomeCode(code);
+
   const now = new Date().toISOString();
 
+  const expiresAt = new Date(
+    Date.now() + 24 * 60 * 60 * 1000,
+  ).toISOString();
+
+  // Save only the hash, never the raw code.
+  const { error: codeError } = await admin
+    .from("employee_registrations")
+    .update({
+      welcome_code_hash: codeHash,
+      welcome_code_expires_at: expiresAt,
+      welcome_code_used_at: null,
+      updated_at: now,
+    })
+    .eq("id", registrationId)
+    .eq("status", "pending");
+
+  if (codeError) {
+    throw new HttpError(codeError.message, 500);
+  }
+
+  // Approve the employee.
   const { data, error } = await admin
     .from("employee_registrations")
     .update({
@@ -768,23 +804,33 @@ case "approve-employee": {
     .eq("id", registrationId)
     .eq("status", "pending")
     .select("*")
-    .single();
+    .maybeSingle();
 
-  if (error) {
-    throw new HttpError(error.message, 500);
+  if (error || !data) {
+    // Clear the unused code if approval did not complete.
+    await admin
+      .from("employee_registrations")
+      .update({
+        welcome_code_hash: null,
+        welcome_code_expires_at: null,
+        welcome_code_used_at: null,
+      })
+      .eq("id", registrationId)
+      .eq("status", "pending");
+
+    throw new HttpError(
+      error?.message || "Employee approval could not be completed.",
+      500,
+    );
   }
 
-  try {
-    await sendEmployeeRecoveryEmail(registration.email);
-  } catch (emailError) {
-    // Approval remains recorded. Admin can resend the email.
-    throw emailError;
-  }
-
+  // Return the raw code only to the authorized Admin.
   return json({
     success: true,
-    message: "Employee approved. Password setup email sent.",
+    message: "Employee approved. Welcome Code generated successfully.",
     registration: data,
+    welcomeCode: code,
+    expiresAt,
   });
 }
 
@@ -845,15 +891,216 @@ case "resend-code": {
 
   if (registration.status !== "approved") {
     throw new HttpError(
-      "Only approved employees can receive an activation email.",
+      "Only approved employees can receive a replacement code.",
     );
   }
 
-  await sendEmployeeRecoveryEmail(registration.email);
+  const code = makeWelcomeCode();
+  const codeHash = await hashWelcomeCode(code);
+
+  const now = new Date().toISOString();
+
+  const expiresAt = new Date(
+    Date.now() + 24 * 60 * 60 * 1000,
+  ).toISOString();
+
+  const { data, error } = await admin
+    .from("employee_registrations")
+    .update({
+      welcome_code_hash: codeHash,
+      welcome_code_expires_at: expiresAt,
+      welcome_code_used_at: null,
+      updated_at: now,
+    })
+    .eq("id", registrationId)
+    .eq("status", "approved")
+    .select("id")
+    .maybeSingle();
+
+  if (error || !data) {
+    throw new HttpError(
+      error?.message || "Could not generate a replacement code.",
+      500,
+    );
+  }
 
   return json({
     success: true,
-    message: "A new password setup email has been sent.",
+    message: "Replacement Welcome Code generated successfully.",
+    welcomeCode: code,
+    expiresAt,
+  });
+}
+
+case "verify-code": {
+  const code = String(body.code || "").trim().toUpperCase();
+
+  if (!/^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{10}$/.test(code)) {
+    throw new HttpError("Enter a valid 10-character Welcome Code.");
+  }
+
+  if (!user.email || !user.email_confirmed_at) {
+    throw new HttpError(
+      "Please sign in with your email-verified employee account first.",
+      403,
+    );
+  }
+
+  const { data: registration, error: registrationError } = await admin
+    .from("employee_registrations")
+    .select("*")
+    .eq("user_id", user.id)
+    .maybeSingle();
+
+  if (registrationError) {
+    throw new HttpError(registrationError.message, 500);
+  }
+
+  if (!registration) {
+    throw new HttpError("Employee registration not found.", 404);
+  }
+
+  if (
+    String(registration.email).toLowerCase() !==
+    String(user.email).toLowerCase()
+  ) {
+    throw new HttpError(
+      "Your signed-in email does not match your employee registration.",
+      403,
+    );
+  }
+
+  if (registration.status !== "approved") {
+    throw new HttpError(
+      "Your employee registration has not been approved.",
+      403,
+    );
+  }
+
+  if (!registration.business_id) {
+    throw new HttpError(
+      "Your registration has not been assigned to a business.",
+      403,
+    );
+  }
+
+  if (
+    !registration.welcome_code_hash ||
+    !registration.welcome_code_expires_at
+  ) {
+    throw new HttpError(
+      "No active Welcome Code exists. Ask your Admin to generate a new one.",
+    );
+  }
+
+  if (registration.welcome_code_used_at) {
+    throw new HttpError("This Welcome Code has already been used.", 409);
+  }
+
+  if (
+    new Date(registration.welcome_code_expires_at).getTime() <=
+    Date.now()
+  ) {
+    throw new HttpError(
+      "This Welcome Code has expired. Ask your Admin for a replacement.",
+      410,
+    );
+  }
+
+  const submittedHash = await hashWelcomeCode(code);
+
+  if (submittedHash !== registration.welcome_code_hash) {
+    throw new HttpError("The Welcome Code is incorrect.", 401);
+  }
+
+  const role = registration.requested_role;
+
+  if (!["manager", "inventory_staff"].includes(role)) {
+    throw new HttpError("Invalid employee role.", 403);
+  }
+
+  // Check whether the membership already exists.
+  const { data: existingMember, error: memberLookupError } = await admin
+    .from("business_members")
+    .select("id, role")
+    .eq("business_id", registration.business_id)
+    .eq("user_id", user.id)
+    .maybeSingle();
+
+  if (memberLookupError) {
+    throw new HttpError(memberLookupError.message, 500);
+  }
+
+  if (existingMember && existingMember.role !== role) {
+    throw new HttpError(
+      "Your existing business membership has a different role.",
+      403,
+    );
+  }
+
+  // Create the employee's business membership if needed.
+  if (!existingMember) {
+    const { error: memberInsertError } = await admin
+      .from("business_members")
+      .insert({
+        business_id: registration.business_id,
+        user_id: user.id,
+        role,
+      });
+
+    if (memberInsertError) {
+      throw new HttpError(memberInsertError.message, 500);
+    }
+  }
+
+  const now = new Date().toISOString();
+
+  // Consume the code. The conditional update prevents reuse.
+  const { data: updatedRegistration, error: updateError } = await admin
+    .from("employee_registrations")
+    .update({
+      status: "verified",
+      verified_at: now,
+      welcome_code_used_at: now,
+      welcome_code_hash: null,
+      welcome_code_expires_at: null,
+      updated_at: now,
+    })
+    .eq("id", registration.id)
+    .eq("status", "approved")
+    .eq("welcome_code_hash", submittedHash)
+    .is("welcome_code_used_at", null)
+    .gt("welcome_code_expires_at", now)
+    .select("id")
+    .maybeSingle();
+
+  if (updateError) {
+    throw new HttpError(updateError.message, 500);
+  }
+
+  if (!updatedRegistration) {
+    throw new HttpError(
+      "This code has expired or has already been used. Ask your Admin for a replacement.",
+      409,
+    );
+  }
+
+  const { error: profileError } = await admin
+    .from("profiles")
+    .upsert({
+      id: user.id,
+      full_name: registration.full_name,
+      role,
+      status: "verified",
+    });
+
+  if (profileError) {
+    throw new HttpError(profileError.message, 500);
+  }
+
+  return json({
+    success: true,
+    message: "Welcome Code accepted. Your employee account is verified.",
   });
 }
 

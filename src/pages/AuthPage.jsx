@@ -175,13 +175,16 @@ export default function AuthPage({ role = "admin", mode = "login" }) {
             return;
         }
         if (registration.status === "approved") {
-            await signOutAndShow(
-                "Your registration has been approved. Please open the password setup email sent by your Admin to activate your account.",
+            setWelcomeCode("");
+            setVerificationStep(true);
+
+            showMessage(
+                "Your registration has been approved. Enter the Welcome Code provided by your business administrator.",
                 "success"
             );
+
             return;
         }
-
         if (registration.status === "verified") {
             const membershipResult = await callWorkflow("get-my-membership");
             const memberships = membershipResult.memberships || [];
@@ -638,7 +641,7 @@ export default function AuthPage({ role = "admin", mode = "login" }) {
                                                 />
                                             </div>
                                             <p className="mt-2 text-xs text-slate-400">
-                                                This is the one-time code emailed to you after Admin approval.
+                                                This is the one-time code shared with you by your business administrator.
                                             </p>
                                         </div>
 
@@ -798,41 +801,6 @@ export default function AuthPage({ role = "admin", mode = "login" }) {
                                         )}
                                         {!isRegister && (
                                             <>
-                                                {/* Welcome Code - Manager and Staff only */}
-                                                {!isAdmin && (
-                                                    <div>
-                                                        <label className={labelClass}>
-                                                            Welcome Code / Invitation ID
-                                                            <span className="ml-2 text-xs font-normal text-blue-400">
-                                                                First login
-                                                            </span>
-                                                        </label>
-
-                                                        <div className="relative">
-                                                            <KeyRound
-                                                                className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400"
-                                                                size={20}
-                                                            />
-
-                                                            <input
-                                                                type="text"
-                                                                value={welcomeCode}
-                                                                onChange={(e) =>
-                                                                    setWelcomeCode(e.target.value.toUpperCase())
-                                                                }
-                                                                placeholder="Enter Welcome Code provided by Admin"
-                                                                className={`${inputClass} pl-12 uppercase tracking-widest`}
-                                                                autoComplete="one-time-code"
-                                                            />
-                                                        </div>
-
-                                                        <p className="mt-2 text-xs text-slate-400">
-                                                            Enter the code provided by your business administrator
-                                                            after your registration is approved.
-                                                        </p>
-                                                    </div>
-                                                )}
-
                                                 <div className="flex justify-end">
                                                     <button
                                                         type="button"
