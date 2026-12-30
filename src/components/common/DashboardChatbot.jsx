@@ -257,6 +257,8 @@ export default function DashboardChatbot({
     const [isOpen, setIsOpen] = useState(false);
     const [conversationId, setConversationId] = useState(null);
 
+    const [userName, setUserName] = useState("there");
+
     const [messages, setMessages] = useState([]);
     const [input, setInput] = useState("");
 
@@ -315,6 +317,16 @@ export default function DashboardChatbot({
             if (!user) {
                 throw new Error("Please sign in to use the AI assistant.");
             }
+            const metadata = user.user_metadata || {};
+
+            const name =
+                metadata.full_name ||
+                metadata.name ||
+                metadata.first_name ||
+                user.email?.split("@")[0] ||
+                "there";
+
+            setUserName(name);
 
             const { data, error: conversationError } = await supabase
                 .from("ai_conversations")
@@ -345,6 +357,17 @@ export default function DashboardChatbot({
             setInitialLoading(false);
         }
     }, [businessId, loadMessages]);
+
+    const [chatbotPosition, setChatbotPosition] = useState(null);
+
+    const dragRef = useRef({
+        dragging: false,
+        moved: false,
+        offsetX: 0,
+        offsetY: 0,
+    });
+
+    const suppressClickRef = useRef(false);
 
     useEffect(() => {
         loadLatestConversation();
@@ -559,29 +582,144 @@ export default function DashboardChatbot({
     };
 
     // ==========================================
+    // DRAGGABLE CHATBOT
+    // ==========================================
+
+    const handleDragStart = (event) => {
+        if (event.button !== 0 && event.pointerType === "mouse") return;
+
+        const rect = event.currentTarget.getBoundingClientRect();
+
+        dragRef.current = {
+            dragging: true,
+            moved: false,
+            offsetX: event.clientX - rect.left,
+            offsetY: event.clientY - rect.top,
+        };
+
+        suppressClickRef.current = false;
+
+        event.currentTarget.setPointerCapture(event.pointerId);
+    };
+
+    const handleDragMove = (event) => {
+        if (!dragRef.current.dragging) return;
+
+        const buttonSize = 64;
+
+        const x = Math.max(
+            0,
+            Math.min(
+                event.clientX - dragRef.current.offsetX,
+                window.innerWidth - buttonSize
+            )
+        );
+
+        const y = Math.max(
+            0,
+            Math.min(
+                event.clientY - dragRef.current.offsetY,
+                window.innerHeight - buttonSize
+            )
+        );
+
+        if (
+            Math.abs(x - (chatbotPosition?.x ?? window.innerWidth - 88)) > 5 ||
+            Math.abs(y - (chatbotPosition?.y ?? window.innerHeight - 88)) > 5
+        ) {
+            dragRef.current.moved = true;
+        }
+
+        if (dragRef.current.moved) {
+            setChatbotPosition({ x, y });
+        }
+    };
+
+    const handleDragEnd = (event) => {
+        if (!dragRef.current.dragging) return;
+
+        dragRef.current.dragging = false;
+
+        if (dragRef.current.moved) {
+            suppressClickRef.current = true;
+        }
+
+        if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+            event.currentTarget.releasePointerCapture(event.pointerId);
+        }
+    };
+
+    const handleChatbotClick = () => {
+        if (suppressClickRef.current) {
+            suppressClickRef.current = false;
+            return;
+        }
+
+        setIsOpen(true);
+    };
+    // ==========================================
     // CHATBOT UI
     // ==========================================
 
     return (
         <>
-            {/* FLOATING CHAT BUTTON */}
+
+
+            {/* DRAGGABLE FLOATING CHATBOT */}
 
             {!isOpen && (
-                <button
-                    type="button"
-                    onClick={() => setIsOpen(true)}
-                    aria-label="Open AI chatbot"
-                    className="fixed bottom-6 right-6 z-[100] flex h-16 w-16 items-center justify-center overflow-hidden rounded-full border-2 border-white bg-white shadow-xl transition hover:scale-105"
+                <div
+                    className="fixed z-[100] h-16 w-16"
+                    style={
+                        chatbotPosition
+                            ? {
+                                left: `${chatbotPosition.x}px`,
+                                top: `${chatbotPosition.y}px`,
+                            }
+                            : {
+                                right: "24px",
+                                bottom: "24px",
+                            }
+                    }
                 >
-                    <img
-                        src="/images/chatbot.png"
-                        alt="WasteWise AI Chatbot"
-                        className="h-full w-full rounded-full object-cover"
-                    />
+                    {/* RADIATING BLUE CIRCLES */}
 
-                    <span className="absolute right-0 top-0 h-4 w-4 rounded-full border-2 border-white bg-green-500" />
-                </button>
+                    <div className="pointer-events-none absolute inset-0">
+                        <span className="chatbot-radiate" />
+                        <span className="chatbot-radiate chatbot-radiate-delay" />
+                    </div>
+
+                    {/* CHATBOT BUTTON */}
+
+                    <button
+                        type="button"
+                        onPointerDown={handleDragStart}
+                        onPointerMove={handleDragMove}
+                        onPointerUp={handleDragEnd}
+                        onPointerCancel={handleDragEnd}
+                        onClick={handleChatbotClick}
+                        aria-label="Open or move AI chatbot"
+                        title="Drag to move or click to chat"
+                        className="chatbot-float relative flex h-16 w-16 cursor-grab touch-none items-center justify-center overflow-visible rounded-full border-2 border-blue-300 bg-white shadow-xl active:cursor-grabbing"
+                    >
+                        {/* ROBOT IMAGE */}
+
+                        <span className="h-full w-full overflow-hidden rounded-full">
+                            <img
+                                src="/images/chatbot.png"
+                                alt="WasteWise AI"
+                                draggable="false"
+                                className="pointer-events-none h-full w-full rounded-full object-cover"
+                            />
+                        </span>
+
+                        {/* ONLINE INDICATOR */}
+
+                        <span className="chatbot-online absolute -right-1 -top-1 h-4 w-4 rounded-full border-2 border-white bg-green-500" />
+                    </button>
+                </div>
             )}
+
 
             {/* CHAT WINDOW */}
 
@@ -675,20 +813,35 @@ export default function DashboardChatbot({
                             </div>
                         ) : messages.length === 0 ? (
                             <div className="flex min-h-full flex-col items-center justify-center text-center">
-                                <div className="rounded-2xl bg-blue-500/10 p-4 text-blue-500">
-                                    <Sparkles size={30} />
+
+                                <div className="h-20 w-20 overflow-hidden rounded-2xl bg-white shadow-md">
+                                    <img
+                                        src="/images/chatbot.png"
+                                        alt="WasteWise AI"
+                                        className="h-full w-full object-cover"
+                                    />
                                 </div>
 
-                                <h3 className="mt-4 text-base font-bold">
-                                    Hello! I'm WasteWise AI.
+                                <h3 className="mt-4 text-lg font-bold">
+                                    Hi, {userName}! 👋
                                 </h3>
 
-                                <p className="mt-2 max-w-[260px] text-xs leading-5 muted-text">
-                                    Ask me about your products, stock levels,
-                                    inventory movements and business data.
+                                <p className="mt-2 text-sm font-semibold">
+                                    What can I do for you today?
+                                </p>
+
+                                <p className="mt-2 max-w-[270px] text-xs leading-6 muted-text">
+                                    Ask me anything about your inventory, products,
+                                    stock levels, stock movements, or business data.
+                                    I'm here to help!
                                 </p>
 
                                 <div className="mt-5 w-full space-y-2">
+
+                                    <p className="mb-2 text-left text-[10px] font-semibold muted-text">
+                                        TRY ASKING ME
+                                    </p>
+
                                     {[
                                         "Show my inventory summary",
                                         "Which products are low in stock?",
