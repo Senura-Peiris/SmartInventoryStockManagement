@@ -252,18 +252,17 @@ function calculateInventorySummary(products: any[]) {
     ),
   };
 }
-
 // =====================================================
 // MAIN EDGE FUNCTION
 // =====================================================
 
 Deno.serve(async (req: Request) => {
-  if (req.method === "OPTIONS") {
-    return new Response("ok", {
-      status: 204,
-      headers: corsHeaders,
-    });
-  }
+if (req.method === "OPTIONS") {
+  return new Response(null, {
+    status: 200,
+    headers: corsHeaders,
+  });
+}
 
   if (req.method !== "POST") {
     return jsonResponse(
@@ -441,6 +440,24 @@ Deno.serve(async (req: Request) => {
     }
 
     // -------------------------------------------------
+// LOAD BUSINESS MEMBERS
+// -------------------------------------------------
+
+const { data: members, error: membersError } = await adminClient
+  .from("business_members")
+  .select(`
+    user_id,
+    role,
+    created_at
+  `)
+  .eq("business_id", businessId);
+
+if (membersError) {
+  console.error("Members query error:", membersError.message);
+  throw new Error("Unable to retrieve business member information.");
+}
+
+    // -------------------------------------------------
     // 7. LOAD RECENT INVENTORY MOVEMENTS
     // -------------------------------------------------
 
@@ -492,17 +509,24 @@ Deno.serve(async (req: Request) => {
     );
 
     const inventoryContext = {
-      businessRole: membership.role,
-      currency: "LKR",
-      inventorySummary,
-      products: safeProducts,
-      lowStockProducts,
-      outOfStockProducts,
-      recentStockMovements: safeMovements,
-      reportingPeriod: "Last 30 days",
-      productLimit: MAX_PRODUCTS,
-      movementLimit: MAX_MOVEMENTS,
-    };
+  businessRole: membership.role,
+  currency: "LKR",
+
+  // Inventory information
+  inventorySummary,
+  products: safeProducts,
+  lowStockProducts,
+  outOfStockProducts,
+  recentStockMovements: safeMovements,
+
+  // Business member information
+  members: members || [],
+  totalMembers: (members || []).length,
+
+  reportingPeriod: "Last 30 days",
+  productLimit: MAX_PRODUCTS,
+  movementLimit: MAX_MOVEMENTS,
+};
 
     // -------------------------------------------------
     // 9. SAVE USER MESSAGE
@@ -555,9 +579,30 @@ informed decisions.
 
 CURRENT USER ROLE:
 ${membership.role}
-
-BUSINESS INVENTORY DATA:
+BUSINESS DATA:
 ${JSON.stringify(inventoryContext)}
+
+==================================================
+BUSINESS MEMBER INFORMATION
+==================================================
+
+You have access to the business_members data.
+
+You can answer questions about:
+- Total business members.
+- Member roles.
+- Number of members in each role.
+- Business membership records.
+
+Use only the supplied member information.
+
+Never invent member names, email addresses or other
+personal details that are not supplied.
+
+If the user asks for member names or email addresses
+but those fields are unavailable, explain that limitation.
+
+Never reveal members belonging to another business.
 
 ==================================================
 IMPORTANT INVENTORY RULES

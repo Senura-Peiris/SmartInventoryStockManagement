@@ -1057,7 +1057,7 @@ export default function InventoryPage() {
                         Product
                       </th>
                       <th className="px-5 py-4 font-semibold">
-                        SKU
+                         SKU (Stock Keeping Unit)
                       </th>
                       <th className="px-5 py-4 font-semibold">
                         Category

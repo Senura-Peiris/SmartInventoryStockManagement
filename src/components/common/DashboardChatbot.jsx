@@ -957,7 +957,7 @@ export default function DashboardChatbot({
                                     setInput(event.target.value)
                                 }
                                 onKeyDown={handleKeyDown}
-                                placeholder="Ask about your inventory..."
+                                placeholder="Ask about your inventory and Members..."
                                 disabled={loading || initialLoading}
                                 className="max-h-28 min-h-[38px] flex-1 resize-none bg-transparent px-2 py-2 text-sm outline-none placeholder:text-[var(--muted)]"
                             />

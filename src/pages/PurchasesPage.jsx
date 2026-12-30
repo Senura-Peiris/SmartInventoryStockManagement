@@ -1574,7 +1574,7 @@ export default function PurchasesPage() {
                                                             className="mt-1 text-xs"
                                                             style={{ color: "var(--muted)" }}
                                                         >
-                                                            {product?.sku || "No SKU"}
+                                                            {product?.sku || "No  SKU (Stock Keeping Unit)"}
                                                         </p>
 
                                                         <p className="mt-2 text-sm">

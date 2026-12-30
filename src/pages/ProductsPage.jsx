@@ -339,7 +339,7 @@ export default function ProductsPage() {
     }
 
     if (!form.product_name.trim() || !form.sku.trim()) {
-      setError("Product name and SKU are required.");
+      setError("Product name and   SKU (Stock Keeping Unit) are required.");
       return;
     }
 
@@ -881,7 +881,7 @@ export default function ProductsPage() {
                       {selectedProduct.product_name}
                     </h3>
                     <p className="text-sm muted-text">
-                      SKU: {selectedProduct.sku}
+                       SKU (Stock Keeping Unit): {selectedProduct.sku}
                     </p>
                     <StatusBadge status={getStockStatus(selectedProduct)} />
                     <p className="text-sm muted-text">
@@ -1026,7 +1026,7 @@ export default function ProductsPage() {
 
                   <label className="block">
                     <span className="mb-2 block text-sm font-medium text-[var(--text)]">
-                      SKU *
+                       SKU (Stock Keeping Unit) *
                     </span>
                     <input
                       name="sku"
