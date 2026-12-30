@@ -341,35 +341,6 @@ async function recoverMissingEmployeeRegistrations() {
 }
 
 
-
-  const response = await fetch(
-    "https://api.resend.com/emails",
-    {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${RESEND_API_KEY}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        from: EMAIL_FROM,
-        to: [email],
-        subject: "Your Smart Inventory Welcome Code",
-        html: `
-          <div style="font-family:Arial,sans-serif;max-width:560px;margin:auto">
-            <h2>Welcome to Smart Inventory</h2>
-            <p>Your business administrator has approved your account.</p>
-            <p>Enter this code the first time you sign in:</p>
-            <div style="font-size:28px;font-weight:bold;letter-spacing:5px;padding:18px;background:#eef4ff;border-radius:10px">
-              ${code}
-            </div>
-            <p>This code expires in 24 hours and can only be used once.</p>
-            <p>If you did not request this account, contact your business administrator.</p>
-          </div>
-        `,
-      }),
-    },
-  );
-
   if (!response.ok) {
     const details = await response.text();
 
@@ -378,7 +349,6 @@ async function recoverMissingEmployeeRegistrations() {
       502,
     );
   }
-}
 
 // ------------------------------------------------------------
 // MAIN EDGE FUNCTION
@@ -1108,9 +1078,9 @@ case "verify-code": {
       case "activate-after-recovery": {
   if (!user.email_confirmed_at) {
     throw new HttpError(
-      "Please verify your email before activating your account.",
-      403,
-    );
+    "Password recovery alone cannot activate an employee account. Enter the Welcome Code provided by your business administrator.",
+    403,
+  );
   }
 
   const { data: registration, error: registrationError } =
@@ -1359,3 +1329,4 @@ case "verify-code": {
     );
   }
 });
+
