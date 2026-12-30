@@ -61,6 +61,7 @@ export default function AuthPage({ role = "admin", mode = "login" }) {
     const [email, setEmail] = useState("");
     const [password, setPassword] = useState("");
     const [confirmPassword, setConfirmPassword] = useState("");
+    const [welcomeCode, setWelcomeCode] = useState("");
 
     const [showPassword, setShowPassword] = useState(false);
     const [showConfirmPassword, setShowConfirmPassword] = useState(false);
