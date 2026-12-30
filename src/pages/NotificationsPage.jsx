@@ -98,7 +98,58 @@ export default function NotificationsPage() {
 
     if (fetchError) throw fetchError;
 
-    setNotifications(data || []);
+    // Read notification preferences saved in Settings.
+    const savedPreferences = localStorage.getItem(
+      "inventory-notifications"
+    );
+
+    const preferences = savedPreferences
+      ? JSON.parse(savedPreferences)
+      : {
+        system: true,
+        stock: true,
+        orders: true,
+        updates: true,
+      };
+
+    // Hide all notifications when system notifications are disabled.
+    if (!preferences.system) {
+      setNotifications([]);
+      return;
+    }
+
+    // Filter notifications according to their category.
+    const filteredNotifications = (data || []).filter(
+      (notification) => {
+        const type = String(notification.type || "").toLowerCase();
+
+        if (
+          type.includes("stock") ||
+          type.includes("inventory") ||
+          type.includes("low_stock")
+        ) {
+          return preferences.stock;
+        }
+
+        if (
+          type.includes("purchase") ||
+          type.includes("order")
+        ) {
+          return preferences.orders;
+        }
+
+        if (
+          type.includes("update")
+        ) {
+          return preferences.updates;
+        }
+
+        // Other notifications, including employee_joined.
+        return true;
+      }
+    );
+
+    setNotifications(filteredNotifications);
   }, []);
 
   useEffect(() => {
@@ -181,6 +232,31 @@ export default function NotificationsPage() {
       }
     };
   }, [loadNotifications]);
+
+  useEffect(() => {
+    function handleSettingsUpdated() {
+      if (user?.id) {
+        loadNotifications(user.id).catch((error) => {
+          console.error(
+            "Unable to apply notification preferences:",
+            error
+          );
+        });
+      }
+    }
+
+    window.addEventListener(
+      "notification-settings-updated",
+      handleSettingsUpdated
+    );
+
+    return () => {
+      window.removeEventListener(
+        "notification-settings-updated",
+        handleSettingsUpdated
+      );
+    };
+  }, [user, loadNotifications]);
 
   async function markAsRead(notificationId) {
     if (!user || updatingId) return;
@@ -422,11 +498,10 @@ export default function NotificationsPage() {
                   return (
                     <div
                       key={notification.id}
-                      className={`p-5 flex flex-col sm:flex-row sm:items-start gap-4 transition-colors ${
-                        notification.is_read
-                          ? "bg-[var(--surface)]"
-                          : "bg-blue-500/[0.045]"
-                      }`}
+                      className={`p-5 flex flex-col sm:flex-row sm:items-start gap-4 transition-colors ${notification.is_read
+                        ? "bg-[var(--surface)]"
+                        : "bg-blue-500/[0.045]"
+                        }`}
                     >
                       <NotificationIcon type={notification.type} />
 

@@ -1,4 +1,6 @@
+import { useState, useEffect } from "react";
 import { NavLink } from "react-router-dom";
+import { supabase } from "../../lib/supabase";
 
 import {
   LayoutDashboard,
@@ -13,6 +15,7 @@ import {
   Settings,
   Boxes,
 } from "lucide-react";
+
 
 const navigation = [
   {
@@ -82,7 +85,85 @@ const navigation = [
   },
 ];
 
+function getInitials(name) {
+  if (!name) return "U";
+
+  return name
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((part) => part[0])
+    .join("")
+    .toUpperCase();
+}
+
 function Sidebar({ open, onClose }) {
+
+  const [profile, setProfile] = useState({
+    full_name: "",
+    role: "",
+    avatar_url: null,
+  });
+
+  const [imageError, setImageError] = useState(false);
+
+  useEffect(() => {
+    let mounted = true;
+
+    async function loadProfile() {
+      const {
+        data: { user },
+        error: authError,
+      } = await supabase.auth.getUser();
+
+      if (authError) {
+        console.error(authError);
+        return;
+      }
+
+      if (!user) return;
+
+      const { data, error } = await supabase
+        .from("profiles")
+        .select("full_name, role, avatar_url")
+        .eq("id", user.id)
+        .single();
+
+      if (error) {
+        console.error("Sidebar profile error:", error);
+        return;
+      }
+
+      if (mounted) {
+        setProfile({
+          full_name: data.full_name || user.email || "User",
+          role: data.role || "user",
+          avatar_url: data.avatar_url || null,
+        });
+
+        setImageError(false);
+      }
+    }
+
+    loadProfile();
+
+    function handleProfileUpdated(event) {
+      setProfile((previous) => ({
+        ...previous,
+        ...event.detail,
+      }));
+
+      setImageError(false);
+    }
+
+    window.addEventListener("profile-updated", handleProfileUpdated);
+
+    return () => {
+      mounted = false;
+      window.removeEventListener("profile-updated", handleProfileUpdated);
+    };
+  }, []);
+
   return (
     <aside
       className={`sidebar ${open ? "sidebar-open" : ""}`}
@@ -147,16 +228,26 @@ function Sidebar({ open, onClose }) {
         </NavLink>
 
         <div className="flex items-center gap-3 px-3 py-3 mt-2">
-          <div className="w-9 h-9 rounded-full bg-blue-600 text-white flex items-center justify-center font-bold text-sm">
-            SP
+          <div className="w-9 h-9 rounded-full overflow-hidden bg-blue-600 text-white flex items-center justify-center font-bold text-sm shrink-0">
+            {profile.avatar_url && !imageError ? (
+              <img
+                src={profile.avatar_url}
+                alt={profile.full_name}
+                className="w-full h-full object-cover"
+                onError={() => setImageError(true)}
+              />
+            ) : (
+              getInitials(profile.full_name)
+            )}
           </div>
 
           <div className="min-w-0">
             <p className="text-xs font-semibold truncate">
-              System Administrator
+              {profile.full_name || "User"}
             </p>
-            <p className="text-[10px] muted-text">
-              Administrator
+
+            <p className="text-[10px] muted-text capitalize">
+              {(profile.role || "user").replace(/_/g, " ")}
             </p>
           </div>
         </div>

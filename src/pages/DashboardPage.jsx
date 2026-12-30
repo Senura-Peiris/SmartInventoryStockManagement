@@ -8,6 +8,7 @@ import React, {
 
 import { Link, useOutletContext } from "react-router-dom";
 import { supabase } from "../lib/supabase";
+import DashboardChatbot from "../components/common/DashboardChatbot";
 
 import {
     Package,
@@ -617,8 +618,8 @@ function MovementBadge({ type }) {
     return (
         <span
             className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10px] font-semibold ${isReceived
-                    ? "bg-green-500/10 text-green-500"
-                    : "bg-blue-500/10 text-blue-500"
+                ? "bg-green-500/10 text-green-500"
+                : "bg-blue-500/10 text-blue-500"
                 }`}
         >
             {isReceived ? (
@@ -747,8 +748,8 @@ function RecentMovements({
 
                                         <td
                                             className={`px-3 py-4 text-xs font-semibold ${isReceived
-                                                    ? "text-green-500"
-                                                    : "text-blue-500"
+                                                ? "text-green-500"
+                                                : "text-blue-500"
                                                 }`}
                                         >
                                             {isReceived ? "+" : "-"}
@@ -802,6 +803,38 @@ function DashboardPage() {
     const quickActions =
         QUICK_ACTIONS[role] ||
         QUICK_ACTIONS.inventory_staff;
+
+
+    const [dashboardPreferences, setDashboardPreferences] = useState({
+        showStock: true,
+        showOrders: true,
+        showSuppliers: true,
+        showReports: true,
+    });
+    const visibleQuickActions = useMemo(() => {
+        return quickActions.filter((item) => {
+            if (
+                item.path === "/inventory" ||
+                item.path === "/products"
+            ) {
+                return dashboardPreferences.showStock;
+            }
+
+            if (item.path === "/purchases") {
+                return dashboardPreferences.showOrders;
+            }
+
+            if (item.path === "/suppliers") {
+                return dashboardPreferences.showSuppliers;
+            }
+
+            if (item.path === "/reports") {
+                return dashboardPreferences.showReports;
+            }
+
+            return true;
+        });
+    }, [quickActions, dashboardPreferences]);
 
     const [products, setProducts] = useState([]);
     const [transactions, setTransactions] = useState([]);
@@ -949,6 +982,81 @@ function DashboardPage() {
             supabase.removeChannel(channel);
         };
     }, [businessId, fetchDashboardData]);
+
+    useEffect(() => {
+        function loadDashboardPreferences() {
+            try {
+                const saved = localStorage.getItem(
+                    "inventory-dashboard-preferences"
+                );
+
+                if (saved) {
+                    setDashboardPreferences({
+                        showStock: true,
+                        showOrders: true,
+                        showSuppliers: true,
+                        showReports: true,
+                        ...JSON.parse(saved),
+                    });
+                }
+            } catch (error) {
+                console.error(
+                    "Unable to load dashboard preferences:",
+                    error
+                );
+            }
+        }
+
+        loadDashboardPreferences();
+
+        window.addEventListener(
+            "dashboard-preferences-updated",
+            loadDashboardPreferences
+        );
+
+        return () => {
+            window.removeEventListener(
+                "dashboard-preferences-updated",
+                loadDashboardPreferences
+            );
+        };
+    }, []);
+
+    useEffect(() => {
+        function loadDashboardPreferences() {
+            try {
+                const saved = localStorage.getItem(
+                    "inventory-dashboard-preferences"
+                );
+
+                if (saved) {
+                    setDashboardPreferences({
+                        showStock: true,
+                        showOrders: true,
+                        showSuppliers: true,
+                        showReports: true,
+                        ...JSON.parse(saved),
+                    });
+                }
+            } catch (error) {
+                console.error("Unable to load dashboard preferences:", error);
+            }
+        }
+
+        loadDashboardPreferences();
+
+        window.addEventListener(
+            "dashboard-preferences-updated",
+            loadDashboardPreferences
+        );
+
+        return () => {
+            window.removeEventListener(
+                "dashboard-preferences-updated",
+                loadDashboardPreferences
+            );
+        };
+    }, []);
 
     // ==========================================
     // PRODUCT STATISTICS
@@ -1306,64 +1414,59 @@ function DashboardPage() {
                     Unable to load product statistics: {dashboardError}
                 </div>
             )}
-
             {/* STATISTICS */}
 
-            <div className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-                {stats.map((item) => (
-                    <StatCard
-                        key={item.title}
-                        item={item}
-                    />
-                ))}
-            </div>
-
-            {/* QUICK ACTIONS */}
-
-            <div className="mb-6">
-                <div className="mb-4">
-                    <h3 className="text-sm font-bold">
-                        Quick Actions
-                    </h3>
-
-                    <p className="mt-1 text-xs muted-text">
-                        Common activities available in your workspace.
-                    </p>
-                </div>
-
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-                    {quickActions.map((item) => (
-                        <QuickActionCard
+            {dashboardPreferences.showStock && (
+                <div className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+                    {stats.map((item) => (
+                        <StatCard
                             key={item.title}
                             item={item}
                         />
                     ))}
                 </div>
-            </div>
+            )}
 
-            {/* CHART AND LOW STOCK */}
+            {/* QUICK ACTIONS */}
 
-            {config.showChart && (
-                <div className="mb-6 grid grid-cols-1 gap-5 xl:grid-cols-3">
-                    <div className="xl:col-span-2">
-                        <StockMovementChart
-                            data={movementData}
-                            loading={movementLoading}
-                            error={movementError}
-                        />
+            {visibleQuickActions.length > 0 && (
+                <div className="mb-6">
+                    <div className="mb-4">
+                        <h3 className="text-sm font-bold">
+                            Quick Actions
+                        </h3>
+
+                        <p className="mt-1 text-xs muted-text">
+                            Common activities available in your workspace.
+                        </p>
                     </div>
 
-                    <LowStockSection
-                        products={lowStockProducts}
-                        loading={dashboardLoading}
-                        error={dashboardError}
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+                        {visibleQuickActions.map((item) => (
+                            <QuickActionCard
+                                key={item.title}
+                                item={item}
+                            />
+                        ))}
+                    </div>
+                </div>
+            )}
+
+            {/* REPORTS OVERVIEW */}
+
+            {config.showChart && dashboardPreferences.showReports && (
+                <div className="mb-6">
+                    <StockMovementChart
+                        data={movementData}
+                        loading={movementLoading}
+                        error={movementError}
                     />
                 </div>
             )}
 
-            {/* STAFF DASHBOARD LOW STOCK */}
+            {/* STOCK OVERVIEW - LOW STOCK */}
 
-            {!config.showChart && (
+            {dashboardPreferences.showStock && (
                 <div className="mb-6">
                     <LowStockSection
                         products={lowStockProducts}
@@ -1407,15 +1510,22 @@ function DashboardPage() {
 
             {/* RECENT MOVEMENTS */}
 
-            <div className="mb-6">
-                <RecentMovements
-                    title={config.movementTitle}
-                    transactions={recentTransactions}
-                    products={products}
-                    loading={movementLoading}
-                    error={movementError}
-                />
-            </div>
+            {dashboardPreferences.showStock && (
+                <div className="mb-6">
+                    <RecentMovements
+                        title={config.movementTitle}
+                        transactions={recentTransactions}
+                        products={products}
+                        loading={movementLoading}
+                        error={movementError}
+                    />
+                </div>
+            )}
+
+            <DashboardChatbot
+                businessId={businessId}
+                role={role}
+            />
         </>
     );
 }

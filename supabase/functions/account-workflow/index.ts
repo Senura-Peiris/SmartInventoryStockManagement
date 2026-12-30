@@ -12,12 +12,25 @@ const admin = createClient(SUPABASE_URL, SERVICE_ROLE_KEY, {
   },
 });
 
+
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers":
-    "authorization, x-client-info, apikey, content-type",
+    "authorization, x-client-info, apikey, content-type, x-supabase-api-version",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
+  "Access-Control-Max-Age": "86400",
 };
+
+const jsonResponse = (data: unknown, status = 200) => {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      ...corsHeaders,
+      "Content-Type": "application/json",
+    },
+  });
+};
+
 
 class HttpError extends Error {
   status: number;
@@ -120,6 +133,99 @@ async function requireAdminOfBusiness(
     );
   }
 }
+
+
+// ------------------------------------------------------------
+// EMPLOYEE JOINED NOTIFICATION
+// ------------------------------------------------------------
+
+async function notifyBusinessAdminsEmployeeJoined({
+  businessId,
+  employeeId,
+  employeeName,
+  employeeRole,
+}: {
+  businessId: string;
+  employeeId: string;
+  employeeName: string;
+  employeeRole: string;
+}) {
+  try {
+    // Find all Admins belonging to this business.
+    const { data: admins, error: adminError } = await admin
+      .from("business_members")
+      .select("user_id")
+      .eq("business_id", businessId)
+      .eq("role", "admin");
+
+    if (adminError) {
+      throw adminError;
+    }
+
+    const recipients = [
+      ...new Set(
+        (admins || [])
+          .map((item) => item.user_id)
+          .filter((id) => id && id !== employeeId),
+      ),
+    ];
+
+    if (recipients.length === 0) {
+      console.warn(
+        "No Admin recipients found for employee notification:",
+        businessId,
+      );
+      return;
+    }
+
+    const isManager = employeeRole === "manager";
+
+    const title = isManager
+      ? "New Manager Joined"
+      : "New Inventory Staff Joined";
+
+    const message = isManager
+      ? `${employeeName} successfully verified their Welcome Code and joined your business as a Manager.`
+      : `${employeeName} successfully verified their Welcome Code and joined your business as Inventory Staff.`;
+
+    const notificationRows = recipients.map((recipientId) => ({
+      business_id: businessId,
+      recipient_id: recipientId,
+      actor_id: employeeId,
+      type: "employee_joined",
+      title,
+      message,
+      is_read: false,
+      metadata: {
+        employee_name: employeeName,
+        employee_role: employeeRole,
+        employee_id: employeeId,
+      },
+    }));
+
+    const { error: insertError } = await admin
+      .from("notifications")
+      .insert(notificationRows);
+
+    if (insertError) {
+      throw insertError;
+    }
+
+    console.log(
+      "Employee joined notification created:",
+      employeeName,
+      employeeRole,
+    );
+  } catch (error) {
+    // Do not undo a successful employee activation because
+    // notification delivery failed.
+    console.error(
+      "Could not create employee joined notification:",
+      error,
+    );
+  }
+}
+
 
 // A verified Admin profile can view the global unassigned queue.
 // Claiming and approving still require business membership.
@@ -339,16 +445,6 @@ async function recoverMissingEmployeeRegistrations() {
 
   return recovered;
 }
-
-
-  if (!response.ok) {
-    const details = await response.text();
-
-    throw new HttpError(
-      `Could not send Welcome Code email: ${details}`,
-      502,
-    );
-  }
 
 // ------------------------------------------------------------
 // MAIN EDGE FUNCTION
@@ -1064,14 +1160,24 @@ case "verify-code": {
       status: "verified",
     });
 
+ 
   if (profileError) {
     throw new HttpError(profileError.message, 500);
   }
+
+  // Notify the business Admins after successful activation.
+  await notifyBusinessAdminsEmployeeJoined({
+    businessId: registration.business_id,
+    employeeId: user.id,
+    employeeName: registration.full_name || user.email || "Employee",
+    employeeRole: role,
+  });
 
   return json({
     success: true,
     message: "Welcome Code accepted. Your employee account is verified.",
   });
+
 }
 
 
@@ -1181,15 +1287,19 @@ case "verify-code": {
     throw new HttpError(profileError.message, 500);
   }
 
-  const { error: registrationUpdateError } = await admin
-    .from("employee_registrations")
-    .update({
-      status: "verified",
-      verified_at: now,
-      updated_at: now,
-    })
-    .eq("id", registration.id)
-    .eq("status", "approved");
+  
+  const { data: activatedRegistration, error: registrationUpdateError } =
+    await admin
+      .from("employee_registrations")
+      .update({
+        status: "verified",
+        verified_at: now,
+        updated_at: now,
+      })
+      .eq("id", registration.id)
+      .eq("status", "approved")
+      .select("id")
+      .maybeSingle();
 
   if (registrationUpdateError) {
     throw new HttpError(
@@ -1197,6 +1307,23 @@ case "verify-code": {
       500,
     );
   }
+
+  if (!activatedRegistration) {
+    throw new HttpError(
+      "Employee activation has already been completed or is no longer available.",
+      409,
+    );
+  }
+
+  // Notify Admins only when the registration changes
+  // successfully from approved to verified.
+  await notifyBusinessAdminsEmployeeJoined({
+    businessId: registration.business_id,
+    employeeId: user.id,
+    employeeName: registration.full_name || user.email || "Employee",
+    employeeRole: registration.requested_role,
+  });
+
 
   return json({
     success: true,

@@ -218,12 +218,25 @@ function ProfilePage() {
         })
         .eq("id", user.id);
 
+
       if (error) throw error;
+
+      // Notify the Topbar and other components in this tab.
+      window.dispatchEvent(
+        new CustomEvent("profile-updated", {
+          detail: {
+            full_name: form.full_name.trim(),
+            company_name: form.company_name.trim(),
+            avatar_url: form.avatar_url || null,
+          },
+        })
+      );
 
       setMessage({
         type: "success",
         text: "Your profile has been updated successfully.",
       });
+
     } catch (error) {
       console.error("Profile update error:", error);
 
@@ -366,11 +379,10 @@ function ProfilePage() {
 
         {message.text && (
           <div
-            className={`p-4 rounded-xl text-sm ${
-              message.type === "success"
+            className={`p-4 rounded-xl text-sm ${message.type === "success"
                 ? "bg-green-500/10 text-green-600"
                 : "bg-red-500/10 text-red-500"
-            }`}
+              }`}
           >
             {message.text}
           </div>
