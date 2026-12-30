@@ -1367,7 +1367,7 @@ function DashboardPage() {
     // ==========================================
 
     return (
-        <>
+        <div className="min-h-screen rounded-2xl  p-4 sm:p-6">
             <PageHeader
                 title={config.title}
                 description={config.description}
@@ -1526,7 +1526,7 @@ function DashboardPage() {
                 businessId={businessId}
                 role={role}
             />
-        </>
+        </div>
     );
 }
 
