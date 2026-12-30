@@ -1,6 +1,8 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useOutletContext } from "react-router-dom";
+import { jsPDF } from "jspdf";
+import autoTable from "jspdf-autotable";
 import {
     Activity,
     ArrowDownRight,
@@ -14,6 +16,8 @@ import {
     ShoppingBag,
     TrendingDown,
     TrendingUp,
+    Download,
+    FileText,
 } from "lucide-react";
 import {
     Bar,
@@ -31,6 +35,25 @@ import { supabase } from "../lib/supabase";
 const numberFormat = new Intl.NumberFormat("en-US");
 
 const formatNumber = (value) => numberFormat.format(value || 0);
+
+const getProductStatus = (product) => {
+    const quantity = Number(product.quantity || 0);
+    const reorderLevel = Number(product.reorder_level || 0);
+
+    if (quantity <= 0) return "Out of Stock";
+    if (quantity <= reorderLevel) return "Low Stock";
+
+    return "In Stock";
+};
+
+const formatReportDate = (date) =>
+    new Intl.DateTimeFormat("en-GB", {
+        day: "2-digit",
+        month: "long",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+    }).format(date);
 
 const getStartOfDay = (date = new Date()) => {
     const result = new Date(date);
@@ -175,11 +198,10 @@ function ProductRanking({ title, subtitle, products, type }) {
         <div className="rounded-2xl border p-5"
             style={{ background: "var(--surface)", borderColor: "var(--border)" }}>
             <div className="mb-5 flex items-center gap-3">
-                <div className={`rounded-xl p-3 ${
-                    isOut
-                        ? "bg-orange-500/10 text-orange-500"
-                        : "bg-emerald-500/10 text-emerald-500"
-                }`}>
+                <div className={`rounded-xl p-3 ${isOut
+                    ? "bg-orange-500/10 text-orange-500"
+                    : "bg-emerald-500/10 text-emerald-500"
+                    }`}>
                     {isOut ? <TrendingUp size={21} /> : <ShoppingBag size={21} />}
                 </div>
 
@@ -239,11 +261,10 @@ function StockLevelCard({ title, product, type }) {
         <div className="rounded-2xl border p-5"
             style={{ background: "var(--surface)", borderColor: "var(--border)" }}>
             <div className="flex items-center gap-3">
-                <div className={`rounded-xl p-3 ${
-                    isHigh
-                        ? "bg-blue-500/10 text-blue-500"
-                        : "bg-red-500/10 text-red-500"
-                }`}>
+                <div className={`rounded-xl p-3 ${isHigh
+                    ? "bg-blue-500/10 text-blue-500"
+                    : "bg-red-500/10 text-red-500"
+                    }`}>
                     {isHigh ? <TrendingUp size={21} /> : <TrendingDown size={21} />}
                 </div>
 
@@ -504,6 +525,587 @@ export default function ReportsPage() {
         };
     }, [products, transactions]);
 
+
+    const downloadPDFReport = useCallback(() => {
+        try {
+            const doc = new jsPDF({
+                orientation: "portrait",
+                unit: "mm",
+                format: "a4",
+            });
+
+            const pageWidth = doc.internal.pageSize.getWidth();
+            const pageHeight = doc.internal.pageSize.getHeight();
+
+            const margin = 14;
+            const contentWidth = pageWidth - margin * 2;
+            const generatedAt = new Date();
+
+            const blue = [30, 64, 175];
+            const dark = [30, 41, 59];
+            const muted = [100, 116, 139];
+            const border = [226, 232, 240];
+            const light = [248, 250, 252];
+
+            const totalStock = products.reduce(
+                (total, product) =>
+                    total + Number(product.quantity || 0),
+                0
+            );
+
+            const lowStockProducts = products.filter(
+                (product) =>
+                    Number(product.quantity || 0) > 0 &&
+                    Number(product.quantity || 0) <=
+                    Number(product.reorder_level || 0)
+            );
+
+            const outOfStockProducts = products.filter(
+                (product) => Number(product.quantity || 0) <= 0
+            );
+
+            const lowOrOutOfStock = products.filter(
+                (product) =>
+                    Number(product.quantity || 0) <=
+                    Number(product.reorder_level || 0)
+            );
+
+            const inStockProducts = products.length - lowOrOutOfStock.length;
+
+            const stockInTotal = transactions
+                .filter((item) => item.movement_type === "stock_in")
+                .reduce(
+                    (total, item) => total + Number(item.quantity || 0),
+                    0
+                );
+
+            const stockOutTotal = transactions
+                .filter((item) => item.movement_type === "stock_out")
+                .reduce(
+                    (total, item) => total + Number(item.quantity || 0),
+                    0
+                );
+
+            const number = (value) =>
+                Number(value || 0).toLocaleString("en-US");
+
+            const reportDate = generatedAt.toLocaleString("en-GB", {
+                day: "2-digit",
+                month: "long",
+                year: "numeric",
+                hour: "2-digit",
+                minute: "2-digit",
+            });
+
+            const dateForFile = generatedAt.toISOString().slice(0, 10);
+
+            const formatDate = (value) => {
+                if (!value) return "N/A";
+
+                return new Date(value).toLocaleDateString("en-GB", {
+                    day: "2-digit",
+                    month: "short",
+                    year: "numeric",
+                });
+            };
+
+            // ------------------------------------------------
+            // REPEATED PAGE HEADER AND FOOTER
+            // ------------------------------------------------
+
+            const drawPageHeader = () => {
+                doc.setFillColor(...blue);
+                doc.rect(0, 0, pageWidth, 19, "F");
+
+                doc.setFont("helvetica", "bold");
+                doc.setFontSize(10);
+                doc.setTextColor(255, 255, 255);
+
+                doc.text(
+                    "SMART INVENTORY MANAGEMENT SYSTEM",
+                    margin,
+                    12
+                );
+
+                doc.setFont("helvetica", "normal");
+                doc.setFontSize(8);
+                doc.setTextColor(219, 234, 254);
+
+                doc.text(
+                    "INVENTORY REPORT",
+                    pageWidth - margin,
+                    12,
+                    { align: "right" }
+                );
+            };
+
+            const drawPageFooter = (pageNumber, totalPages) => {
+                doc.setDrawColor(...border);
+                doc.setLineWidth(0.3);
+
+                doc.line(
+                    margin,
+                    pageHeight - 15,
+                    pageWidth - margin,
+                    pageHeight - 15
+                );
+
+                doc.setFont("helvetica", "bold");
+                doc.setFontSize(8);
+                doc.setTextColor(...blue);
+
+                doc.text("M&S TechVerse", margin, pageHeight - 9);
+
+                doc.setFont("helvetica", "normal");
+                doc.setTextColor(...muted);
+
+                doc.text(
+                    `Generated ${dateForFile}`,
+                    pageWidth / 2,
+                    pageHeight - 9,
+                    { align: "center" }
+                );
+
+                doc.text(
+                    `Page ${pageNumber} of ${totalPages}`,
+                    pageWidth - margin,
+                    pageHeight - 9,
+                    { align: "right" }
+                );
+            };
+
+            const drawPageDecorations = (data) => {
+                drawPageHeader();
+                drawPageFooter(
+                    data.pageNumber,
+                    doc.internal.getNumberOfPages()
+                );
+            };
+
+            // ------------------------------------------------
+            // SECTION HEADING
+            // ------------------------------------------------
+
+            let y = 28;
+
+            const addSectionTitle = (title, subtitle = "") => {
+                // Keep the heading with the beginning of its table.
+                if (y > pageHeight - 47) {
+                    doc.addPage();
+                    y = 28;
+                }
+
+                doc.setFillColor(...blue);
+                doc.roundedRect(margin, y - 4, 2, 8, 1, 1, "F");
+
+                doc.setFont("helvetica", "bold");
+                doc.setFontSize(11);
+                doc.setTextColor(...dark);
+
+                doc.text(title, margin + 6, y + 1);
+
+                if (subtitle) {
+                    doc.setFont("helvetica", "normal");
+                    doc.setFontSize(7.5);
+                    doc.setTextColor(...muted);
+
+                    doc.text(subtitle, pageWidth - margin, y + 1, {
+                        align: "right",
+                    });
+                }
+
+                y += 9;
+            };
+
+            // ------------------------------------------------
+            // PROFESSIONAL TABLE HELPER
+            // ------------------------------------------------
+
+            const addReportTable = (title, subtitle, head, body, options = {}) => {
+                addSectionTitle(title, subtitle);
+
+                autoTable(doc, {
+                    startY: y,
+                    head: [head],
+                    body,
+                    theme: "grid",
+                    margin: {
+                        left: margin,
+                        right: margin,
+                        top: 27,
+                        bottom: 21,
+                    },
+                    showHead: "everyPage",
+                    pageBreak: "avoid",
+                    rowPageBreak: "avoid",
+                    styles: {
+                        font: "helvetica",
+                        fontSize: 8,
+                        cellPadding: 3.2,
+                        overflow: "linebreak",
+                        textColor: dark,
+                        lineColor: border,
+                        lineWidth: 0.2,
+                        valign: "middle",
+                    },
+                    headStyles: {
+                        fillColor: blue,
+                        textColor: [255, 255, 255],
+                        fontStyle: "bold",
+                        fontSize: 8,
+                        cellPadding: 3.5,
+                    },
+                    alternateRowStyles: {
+                        fillColor: light,
+                    },
+                    ...options,
+                    didDrawPage: (data) => {
+                        drawPageDecorations(data);
+                        options.didDrawPage?.(data);
+                    },
+                });
+
+                y = doc.lastAutoTable.finalY + 10;
+            };
+
+            // ------------------------------------------------
+            // PAGE ONE: REPORT INTRODUCTION
+            // ------------------------------------------------
+
+            doc.setFont("helvetica", "bold");
+            doc.setFontSize(19);
+            doc.setTextColor(...dark);
+
+            doc.text("Inventory Report & Analytics", margin, y);
+
+            y += 7;
+
+            doc.setFont("helvetica", "normal");
+            doc.setFontSize(9);
+            doc.setTextColor(...muted);
+
+            doc.text(
+                "A comprehensive overview of your inventory performance and stock movements.",
+                margin,
+                y
+            );
+
+            y += 7;
+
+            doc.setFontSize(8);
+            doc.text(`Report generated: ${reportDate}`, margin, y);
+
+            y += 12;
+
+            // ------------------------------------------------
+            // SUMMARY CARDS
+            // ------------------------------------------------
+
+            addSectionTitle(
+                "Inventory Overview",
+                "Current inventory position"
+            );
+
+            const cardGap = 3;
+            const cardWidth = (contentWidth - cardGap * 3) / 4;
+            const cardHeight = 25;
+
+            const summaryCards = [
+                {
+                    title: "ACTIVE PRODUCTS",
+                    value: products.length,
+                    color: [37, 99, 235],
+                },
+                {
+                    title: "AVAILABLE UNITS",
+                    value: totalStock,
+                    color: [5, 150, 105],
+                },
+                {
+                    title: "LOW / OUT OF STOCK",
+                    value: lowOrOutOfStock.length,
+                    color: [217, 119, 6],
+                },
+                {
+                    title: "TRANSACTIONS",
+                    value: transactions.length,
+                    color: [124, 58, 237],
+                },
+            ];
+
+            summaryCards.forEach((card, index) => {
+                const x = margin + index * (cardWidth + cardGap);
+
+                doc.setFillColor(248, 250, 252);
+                doc.setDrawColor(...border);
+
+                doc.roundedRect(
+                    x,
+                    y,
+                    cardWidth,
+                    cardHeight,
+                    2,
+                    2,
+                    "FD"
+                );
+
+                doc.setFillColor(...card.color);
+                doc.roundedRect(x, y, 1.8, cardHeight, 0.8, 0.8, "F");
+
+                doc.setFont("helvetica", "bold");
+                doc.setFontSize(6.5);
+                doc.setTextColor(...muted);
+
+                doc.text(card.title, x + 5, y + 8);
+
+                doc.setFontSize(15);
+                doc.setTextColor(...dark);
+
+                doc.text(
+                    number(card.value),
+                    x + 5,
+                    y + 19
+                );
+            });
+
+            y += cardHeight + 13;
+
+            // ------------------------------------------------
+            // STOCK STATUS
+            // ------------------------------------------------
+
+            addReportTable(
+                "Stock Status Analysis",
+                "Product availability",
+                ["Stock Status", "Number of Products"],
+                [
+                    ["In Stock", number(inStockProducts)],
+                    ["Low Stock", number(lowStockProducts.length)],
+                    ["Out of Stock", number(outOfStockProducts.length)],
+                    ["Total Products", number(products.length)],
+                ]
+            );
+
+            // ------------------------------------------------
+            // STOCK MOVEMENT SUMMARY
+            // ------------------------------------------------
+
+            addReportTable(
+                "Stock Movement Summary",
+                "Units and transactions by period",
+                [
+                    "Period",
+                    "Transactions",
+                    "Stock In",
+                    "Stock Out",
+                    "Net Movement",
+                ],
+                [
+                    [
+                        "Today",
+                        number(analytics.today.transactionCount),
+                        number(analytics.today.stockIn),
+                        number(analytics.today.stockOut),
+                        number(analytics.today.netMovement),
+                    ],
+                    [
+                        "This Month",
+                        number(analytics.month.transactionCount),
+                        number(analytics.month.stockIn),
+                        number(analytics.month.stockOut),
+                        number(analytics.month.netMovement),
+                    ],
+                    [
+                        "This Year",
+                        number(analytics.year.transactionCount),
+                        number(analytics.year.stockIn),
+                        number(analytics.year.stockOut),
+                        number(analytics.year.netMovement),
+                    ],
+                    [
+                        "All Time",
+                        number(transactions.length),
+                        number(stockInTotal),
+                        number(stockOutTotal),
+                        number(stockInTotal - stockOutTotal),
+                    ],
+                ]
+            );
+
+            // ------------------------------------------------
+            // BEST-SELLING PRODUCTS
+            // ------------------------------------------------
+
+            addReportTable(
+                "Best-Selling Products",
+                "Ranked by stock-out quantity",
+                ["Rank", "Product Name", "SKU", "Units Sold"],
+                analytics.bestSelling.length
+                    ? analytics.bestSelling.map((product, index) => [
+                        String(index + 1),
+                        product.product_name || "Unnamed Product",
+                        product.sku || "N/A",
+                        number(product.movedQuantity),
+                    ])
+                    : [["-", "No stock-out records available", "-", "0"]]
+            );
+
+            // ------------------------------------------------
+            // MOST PURCHASED PRODUCTS
+            // ------------------------------------------------
+
+            addReportTable(
+                "Most Purchased Products",
+                "Ranked by stock-in quantity",
+                ["Rank", "Product Name", "SKU", "Units Purchased"],
+                analytics.mostPurchased.length
+                    ? analytics.mostPurchased.map((product, index) => [
+                        String(index + 1),
+                        product.product_name || "Unnamed Product",
+                        product.sku || "N/A",
+                        number(product.movedQuantity),
+                    ])
+                    : [["-", "No stock-in records available", "-", "0"]]
+            );
+
+            // ------------------------------------------------
+            // STOCK LEVEL HIGHLIGHTS
+            // ------------------------------------------------
+
+            addReportTable(
+                "Stock Level Highlights",
+                "Highest and lowest current inventory",
+                ["Analysis", "Product Name", "SKU", "Available Units"],
+                [
+                    [
+                        "Highest Stock",
+                        analytics.highestStock?.product_name || "N/A",
+                        analytics.highestStock?.sku || "N/A",
+                        number(analytics.highestStock?.quantity),
+                    ],
+                    [
+                        "Lowest Stock",
+                        analytics.lowestStock?.product_name || "N/A",
+                        analytics.lowestStock?.sku || "N/A",
+                        number(analytics.lowestStock?.quantity),
+                    ],
+                ]
+            );
+
+            // ------------------------------------------------
+            // DAILY STOCK MOVEMENT
+            // ------------------------------------------------
+
+            addReportTable(
+                "Daily Stock Movement",
+                "Current month",
+                [
+                    "Day",
+                    "Stock In (Units)",
+                    "Stock Out (Units)",
+                    "Total Movement",
+                ],
+                analytics.dailyChart.map((day) => [
+                    `Day ${day.day}`,
+                    number(day.stockIn),
+                    number(day.stockOut),
+                    number(day.stockIn + day.stockOut),
+                ])
+            );
+
+            // ------------------------------------------------
+            // COMPLETE PRODUCT INVENTORY
+            // ------------------------------------------------
+
+            addReportTable(
+                "Complete Product Inventory",
+                "Detailed stock information for all active products",
+                [
+                    "Product Name",
+                    "SKU",
+                    "Category",
+                    "Quantity",
+                    "Reorder Level",
+                    "Status",
+                ],
+                products.length
+                    ? products.map((product) => [
+                        product.product_name || "Unnamed Product",
+                        product.sku || "N/A",
+                        product.category || "Uncategorized",
+                        number(product.quantity),
+                        number(product.reorder_level),
+                        getProductStatus(product),
+                    ])
+                    : [["No products available", "-", "-", "0", "0", "-"]],
+                {
+                    styles: {
+                        font: "helvetica",
+                        fontSize: 7,
+                        cellPadding: 2.8,
+                        overflow: "linebreak",
+                        textColor: dark,
+                        lineColor: border,
+                        lineWidth: 0.2,
+                        valign: "middle",
+                    },
+                    columnStyles: {
+                        0: { cellWidth: 43 },
+                        1: { cellWidth: 27 },
+                        2: { cellWidth: 31 },
+                        3: { cellWidth: 22, halign: "right" },
+                        4: { cellWidth: 25, halign: "right" },
+                        5: { cellWidth: 29 },
+                    },
+                    didParseCell: (data) => {
+                        if (
+                            data.section === "body" &&
+                            data.column.index === 5
+                        ) {
+                            const status = data.cell.raw;
+
+                            if (status === "In Stock") {
+                                data.cell.styles.textColor = [5, 150, 105];
+                            } else if (status === "Low Stock") {
+                                data.cell.styles.textColor = [217, 119, 6];
+                            } else if (status === "Out of Stock") {
+                                data.cell.styles.textColor = [220, 38, 38];
+                            }
+
+                            data.cell.styles.fontStyle = "bold";
+                        }
+                    },
+                }
+            );
+
+            // ------------------------------------------------
+            // APPLY HEADER AND FOOTER TO EVERY PAGE
+            // ------------------------------------------------
+
+            const totalPages = doc.internal.getNumberOfPages();
+
+            for (let page = 1; page <= totalPages; page++) {
+                doc.setPage(page);
+
+                drawPageHeader();
+                drawPageFooter(page, totalPages);
+            }
+
+            // ------------------------------------------------
+            // DOWNLOAD
+            // ------------------------------------------------
+
+            doc.save(`Smart-Inventory-Report-${dateForFile}.pdf`);
+
+        } catch (error) {
+            console.error("PDF generation error:", error);
+
+            window.alert(
+                "Unable to generate the PDF report. Please try again."
+            );
+        }
+    }, [products, transactions, analytics]);
+
     if (loading) {
         return (
             <div className="flex min-h-[400px] items-center justify-center">
@@ -546,19 +1148,32 @@ export default function ReportsPage() {
                     </p>
                 </div>
 
-                <button
-                    onClick={() => fetchReports(true)}
-                    disabled={refreshing}
-                    className="inline-flex items-center justify-center gap-2 rounded-xl border px-4 py-2.5 text-sm font-medium disabled:opacity-60"
-                    style={{
-                        background: "var(--surface)",
-                        borderColor: "var(--border)",
-                        color: "var(--text)",
-                    }}
-                >
-                    <RefreshCw size={16} className={refreshing ? "animate-spin" : ""} />
-                    {refreshing ? "Refreshing..." : "Refresh reports"}
-                </button>
+                <div className="flex flex-col gap-2 sm:flex-row">
+                    <button
+                        onClick={downloadPDFReport}
+                        className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700"
+                    >
+                        <Download size={17} />
+                        Download PDF
+                    </button>
+
+                    <button
+                        onClick={() => fetchReports(true)}
+                        disabled={refreshing}
+                        className="inline-flex items-center justify-center gap-2 rounded-xl border px-4 py-2.5 text-sm font-medium disabled:opacity-60"
+                        style={{
+                            background: "var(--surface)",
+                            borderColor: "var(--border)",
+                            color: "var(--text)",
+                        }}
+                    >
+                        <RefreshCw
+                            size={16}
+                            className={refreshing ? "animate-spin" : ""}
+                        />
+                        {refreshing ? "Refreshing..." : "Refresh reports"}
+                    </button>
+                </div>
             </div>
 
             {/* Inventory overview */}
